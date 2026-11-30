@@ -10,6 +10,7 @@
 - **Setup**: `make setup` — verify required tools are installed and enable git hooks
 - **Build**: `make build` — builds netsy binary with version info
 - **Test**: `make test` — run all tests with race detector
+- **E2E**: `make e2e` — end-to-end tests on real 1-node and 3-node clusters with SeaweedFS (needs `weed`; `RUN=regex` to filter). See `docs/development.md`
 - **Format**: `make fmt` — format Go source files
 - **Lint**: `make lint` — run golangci-lint
 - **Precommit**: `make precommit` — run pre-commit checks (fmt, lint, test)
@@ -75,6 +76,7 @@ examples/                # Example configuration files
 internal/                # Private application packages
 proto/                   # Protobuf schema definitions
 scripts/                 # Dev and CI helper scripts
+test/e2e/                # End-to-end tests (make e2e)
 docs/
 ├── deployment/          # Deployment guides (config, TLS, systemd)
 ├── design/              # Internal design documents

@@ -166,6 +166,41 @@ Reset only S3 data:
 rm -rf temp/dev-s3/
 ```
 
+## End-to-End Tests
+
+`make e2e` builds Netsy and runs the end-to-end tests in `test/e2e/` against
+real Netsy processes, on 1-node clusters (sync object storage writes) and
+3-node clusters (quorum writes with batched chunks), and takes under a
+minute. It needs [SeaweedFS](https://github.com/seaweedfs/seaweedfs) (`weed`)
+on your `PATH`; `mise install` installs the version pinned in `mise.toml`.
+
+```
+make e2e                        # run everything
+make e2e RUN=TestCleanupRetry   # run tests matching a regex
+make e2e V=1                    # verbose output
+```
+
+Each test starts its own cluster on free ports, with its own data directories
+and its own key prefix in one shared bucket, so tests run in parallel and do
+not touch a running `make start` environment. Cluster timers (heartbeats,
+Chunk Buffer flush, cleanup retry) are set to about a second so the tests
+spend seconds waiting, not minutes.
+
+On failure, the tail of each node's log is printed and the whole run directory
+(logs, data, SeaweedFS state) is kept in a temp directory whose path is
+printed at the end. Set `NETSY_E2E_KEEP=1` to keep it after a pass too.
+
+Other settings, mainly for CI:
+
+| Env Var | Description |
+|---|---|
+| `NETSY_E2E_WEED` | Path to the `weed` binary, instead of looking it up on `PATH` |
+| `NETSY_E2E_S3_ENDPOINT` | Use an existing S3-compatible endpoint instead of starting SeaweedFS. Credentials come from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` |
+| `NETSY_E2E_S3_BUCKET` | Bucket to use (default `netsy-e2e`, created if missing) |
+| `NETSY_E2E_BIN` | Netsy binary to test (default `bin/netsy`) |
+
+`make test` skips the e2e package unless `NETSY_E2E=1` is set.
+
 ## Testing with kube-apiserver
 
 Run a kube-apiserver container configured to use Netsy as its etcd backend:

@@ -1,0 +1,9 @@
+# Netsy <https://netsy.dev>
+# Copyright The Netsy Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Pinned development tools. Run `mise install` to install them.
+
+[tools]
+# SeaweedFS (weed), the S3-compatible object storage used by make e2e
+"github:seaweedfs/seaweedfs" = "4.44"

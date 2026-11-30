@@ -10,6 +10,8 @@
 #   ./scripts/certs.sh        # generates certs for dev-node-1 only
 #   ./scripts/certs.sh 3      # generates certs for dev-node-1, dev-node-2, dev-node-3
 #
+# Set NETSY_CERTS_DIR to write somewhere other than temp/certs/ (used by make e2e).
+#
 # Generated files in temp/certs/:
 #
 #   File                              CN             URI SAN                                      Purpose
@@ -23,7 +25,7 @@
 set -eo pipefail
 
 CURRENT=$(dirname "$(readlink -f "$0")")
-CERTS_DIR="${CURRENT}/../../temp/certs"
+CERTS_DIR="${NETSY_CERTS_DIR:-${CURRENT}/../../temp/certs}"
 
 CLUSTER_ID="dev-cluster"
 DAYS_CA=3650

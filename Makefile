@@ -45,7 +45,7 @@ endif
 # Number of dev instances
 NETSY_COUNT ?= 1
 
-.PHONY: help setup fmt lint precommit test build proto clean start restart stop status tail attach image
+.PHONY: help setup fmt lint precommit test e2e build proto clean start restart stop status tail attach image
 
 help: ## Show available targets
 	@echo "Usage: make <target>"
@@ -57,6 +57,7 @@ setup: ## Verify required tools and enable git hooks
 	@command -v overmind >/dev/null 2>&1 || { echo "overmind is required but not installed (brew install overmind)"; exit 1; }
 	@command -v shellcheck >/dev/null 2>&1 || { echo "shellcheck is required but not installed"; exit 1; }
 	@go tool golangci-lint version >/dev/null 2>&1 || { echo "golangci-lint is required (run 'go get -tool github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest')"; exit 1; }
+	@command -v weed >/dev/null 2>&1 || echo "Optional: weed (SeaweedFS) not found; make e2e needs it (mise install)"
 	@echo "All required tools are installed."
 	@cp scripts/git-hooks/pre-commit .git/hooks/pre-commit
 	@chmod +x .git/hooks/pre-commit
@@ -86,6 +87,9 @@ precommit: ## Check formatting and run linters (read-only)
 
 test: ## Run tests with race detector
 	go test -v -race ./...
+
+e2e: build ## Run end-to-end tests on 1-node and 3-node clusters with SeaweedFS (RUN=regex to filter)
+	NETSY_E2E=1 go test -count=1 -timeout 5m $(if $(V),-v) $(if $(RUN),-run '$(RUN)') ./test/e2e/
 
 build: ## Build the netsy binary
 	mkdir -p $(BINDIR)
