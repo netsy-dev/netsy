@@ -28,7 +28,7 @@ func downloadToTempFile(ctx context.Context, store storage.ObjectStorage, key st
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to download file: %w", err)
 	}
-	defer reader.Close()
+	defer func() { _ = reader.Close() }()
 
 	if tempDir != "" {
 		tempDir = filepath.Join(tempDir, "tmp")
@@ -47,8 +47,8 @@ func downloadToTempFile(ctx context.Context, store storage.ObjectStorage, key st
 	defer func() {
 		if removeTemp {
 			path := tempFile.Name()
-			tempFile.Close()
-			os.Remove(path)
+			_ = tempFile.Close()
+			_ = os.Remove(path)
 		}
 	}()
 
@@ -83,7 +83,7 @@ func DownloadAndImportFile(
 	if err != nil {
 		return fmt.Errorf("download %s: failed to download file: %w", key, err)
 	}
-	defer reader.Close()
+	defer func() { _ = reader.Close() }()
 
 	dataReader, err := datafile.NewReader(bufio.NewReader(reader), &expectedKind)
 	if err != nil {

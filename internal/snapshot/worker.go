@@ -231,7 +231,7 @@ func (w *Worker) createSnapshot(upToRevision int64) {
 	}
 	tempFilePath := tempFile.Name()
 	defer func() {
-		tempFile.Close()
+		_ = tempFile.Close()
 		if err := os.Remove(tempFilePath); err != nil && !os.IsNotExist(err) {
 			w.logger.Warn("failed to cleanup temporary snapshot file", "file", tempFilePath, "error", err)
 		}

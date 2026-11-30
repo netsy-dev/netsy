@@ -136,7 +136,7 @@ func (db *database) ReplicateRecord(record *proto.Record) (*proto.Record, error)
 
 	// check insert ID matches revision
 	if returnedRecord.Revision != record.Revision {
-		return nil, fmt.Errorf("Unexpected error: insert ID (%d) does not match revision (%d)", returnedRecord.Revision, record.Revision)
+		return nil, fmt.Errorf("unexpected error: insert ID (%d) does not match revision (%d)", returnedRecord.Revision, record.Revision)
 	}
 
 	// Convert string timestamps back to protobuf timestamps

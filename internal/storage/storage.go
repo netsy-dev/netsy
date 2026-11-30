@@ -114,7 +114,7 @@ func PutStreamIfAbsent(ctx context.Context, store ObjectStorage, key string, dat
 	if getErr != nil {
 		return fmt.Errorf("read existing object %s after already-exists: %w", key, getErr)
 	}
-	defer existing.Close()
+	defer func() { _ = existing.Close() }()
 
 	if _, err := data.Seek(0, io.SeekStart); err != nil {
 		return fmt.Errorf("seek object data before compare %s: %w", key, err)

@@ -118,7 +118,7 @@ func (p *s3Provider) Get(ctx context.Context, key string) ([]byte, string, error
 		}
 		return nil, "", fmt.Errorf("failed to get object from S3: %w", err)
 	}
-	defer output.Body.Close()
+	defer func() { _ = output.Body.Close() }()
 
 	data, err := io.ReadAll(output.Body)
 	if err != nil {

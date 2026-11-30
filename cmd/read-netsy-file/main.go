@@ -24,7 +24,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	reader, err := datafile.NewReader(bufio.NewReader(file), nil)
 	if err != nil {

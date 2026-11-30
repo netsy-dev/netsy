@@ -40,8 +40,8 @@ func PromoteBootstrapSnapshot(ctx context.Context, store storage.ObjectStorage, 
 	}
 	defer func() {
 		path := bootstrapFile.Name()
-		bootstrapFile.Close()
-		os.Remove(path)
+		_ = bootstrapFile.Close()
+		_ = os.Remove(path)
 	}()
 
 	lastRevision, err := validateBootstrapSnapshot(bootstrapFile)

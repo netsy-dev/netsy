@@ -31,7 +31,7 @@ func New(cfg *config.Config, logger *slog.Logger) (ObjectStorage, func(), error)
 			return nil, nil, err
 		}
 		store = p
-		cleanup = func() { p.client.Close() }
+		cleanup = func() { _ = p.client.Close() }
 	default:
 		return nil, nil, fmt.Errorf("unsupported storage provider: %q", cfg.Storage.Provider)
 	}

@@ -23,10 +23,7 @@ const electionRetryInterval = 500 * time.Millisecond
 // when the node acquires Elector leadership.
 func (s *Server) runPrimaryElectionLoop(ctx context.Context) {
 	// Wait for bootstrap to complete.
-	for {
-		if s.nodeMap.Ready() {
-			break
-		}
+	for !s.nodeMap.Ready() {
 		select {
 		case <-ctx.Done():
 			return

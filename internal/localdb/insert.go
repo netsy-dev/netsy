@@ -115,7 +115,7 @@ func (db *database) InsertRecord(record *proto.Record, tx *Tx) (*proto.Record, e
 	}
 
 	if returnedRecord.Revision < 1 {
-		return nil, fmt.Errorf("Unexpected error: insert ID (%d) invalid", returnedRecord.Revision)
+		return nil, fmt.Errorf("unexpected error: insert ID (%d) invalid", returnedRecord.Revision)
 	}
 
 	// Convert string timestamps back to protobuf timestamps

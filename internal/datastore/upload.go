@@ -18,7 +18,7 @@ func Upload(ctx context.Context, store storage.ObjectStorage, key, filePath stri
 	if err != nil {
 		return fmt.Errorf("failed to open file %s: %w", filePath, err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	fileInfo, err := file.Stat()
 	if err != nil {

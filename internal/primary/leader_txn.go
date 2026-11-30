@@ -19,7 +19,7 @@ import (
 	googlepb "google.golang.org/protobuf/proto"
 )
 
-var ErrUnsupported = errors.New("Unsupported request - netsy only implementes the Kubernetes etcd API subet")
+var ErrUnsupported = errors.New("unsupported request - netsy only implementes the Kubernetes etcd API subet")
 
 // ErrInvalidTxnRequest is returned when a Txn request is malformed or outside
 // the supported request shapes.

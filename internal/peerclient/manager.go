@@ -204,11 +204,11 @@ func (m *Manager) Close() {
 	defer m.mu.Unlock()
 
 	if m.electorConn != nil {
-		m.electorConn.Close()
+		_ = m.electorConn.Close()
 		m.electorConn = nil
 	}
 	if m.primaryConn != nil {
-		m.primaryConn.Close()
+		_ = m.primaryConn.Close()
 		m.primaryConn = nil
 	}
 }
@@ -235,7 +235,7 @@ func (m *Manager) GetNodeState(ctx context.Context, addr string) (*proto.NodeSta
 	if err != nil {
 		return nil, err
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	return client.GetNodeState(ctx, &emptypb.Empty{})
 }
@@ -248,7 +248,7 @@ func (m *Manager) GetMinWatchRevision(ctx context.Context, addr string) (int64, 
 	if err != nil {
 		return 0, err
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	resp, err := client.GetMinWatchRevision(ctx, &emptypb.Empty{})
 	if err != nil {
@@ -264,7 +264,7 @@ func (m *Manager) SendCompactionNotice(ctx context.Context, addr string, revisio
 	if err != nil {
 		return false, err
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	resp, err := client.SendCompactionNotice(ctx, &proto.CompactionNotice{
 		CompactionRevision: revision,
@@ -281,7 +281,7 @@ func (m *Manager) PushClusterStateTo(ctx context.Context, addr string, cs *proto
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	_, err = client.PushClusterState(ctx, cs)
 	return err
@@ -298,7 +298,7 @@ func (m *Manager) updateElector(elector nodestate.NodeInfo) {
 	}
 
 	if m.electorConn != nil {
-		m.electorConn.Close()
+		_ = m.electorConn.Close()
 		m.electorConn = nil
 	}
 	m.electorClient = nil
@@ -341,7 +341,7 @@ func (m *Manager) updatePrimary(primary nodestate.NodeInfo) {
 	}
 
 	if m.primaryConn != nil {
-		m.primaryConn.Close()
+		_ = m.primaryConn.Close()
 		m.primaryConn = nil
 	}
 

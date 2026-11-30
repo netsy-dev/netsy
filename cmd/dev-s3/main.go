@@ -76,7 +76,7 @@ func main() {
 	go func() {
 		<-sig
 		fmt.Println("\nshutting down dev-s3...")
-		srv.Close()
+		_ = srv.Close()
 	}()
 
 	log.Printf("dev-s3: listening on %s (bucket=%s, dir=%s)", *addr, *bucket, absDir)

@@ -54,7 +54,7 @@ func (p *gcsProvider) Get(ctx context.Context, key string) ([]byte, string, erro
 		}
 		return nil, "", fmt.Errorf("failed to get object from GCS: %w", err)
 	}
-	defer reader.Close()
+	defer func() { _ = reader.Close() }()
 
 	data, err := io.ReadAll(reader)
 	if err != nil {
@@ -76,7 +76,7 @@ func (p *gcsProvider) Put(ctx context.Context, key string, data []byte) error {
 	}
 
 	if _, err := io.Copy(w, bytes.NewReader(data)); err != nil {
-		w.Close()
+		_ = w.Close()
 		return fmt.Errorf("failed to write data to GCS: %w", err)
 	}
 
@@ -111,7 +111,7 @@ func (p *gcsProvider) PutIfMatch(ctx context.Context, key string, data []byte, e
 	}
 
 	if _, err := io.Copy(w, bytes.NewReader(data)); err != nil {
-		w.Close()
+		_ = w.Close()
 		if errors.Is(err, gcsstorage.ErrObjectNotExist) {
 			return ErrPrecondition
 		}
@@ -154,7 +154,7 @@ func (p *gcsProvider) PutStream(ctx context.Context, key string, r io.Reader, si
 	}
 
 	if _, err := io.Copy(w, r); err != nil {
-		w.Close()
+		_ = w.Close()
 		return fmt.Errorf("failed to write data to GCS: %w", err)
 	}
 
@@ -189,7 +189,7 @@ func (p *gcsProvider) PutStreamIfMatch(ctx context.Context, key string, r io.Rea
 	}
 
 	if _, err := io.Copy(w, r); err != nil {
-		w.Close()
+		_ = w.Close()
 		if isGCSPreconditionError(err) {
 			return ErrPrecondition
 		}

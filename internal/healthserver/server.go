@@ -57,7 +57,7 @@ func (s *Server) Start() {
 
 // Close shuts down the HTTP server gracefully.
 func (s *Server) Close() {
-	s.server.Close()
+	_ = s.server.Close()
 }
 
 type healthResponse struct {

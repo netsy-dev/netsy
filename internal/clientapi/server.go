@@ -94,7 +94,7 @@ func NewServer(logger *slog.Logger, conf *config.Config, db localdb.Database, gr
 // Close gracefully stops the gRPC server and closes the database.
 func (clientServer *ClientAPIServer) Close() {
 	clientServer.grpcServer.GracefulStop()
-	clientServer.db.Close()
+	_ = clientServer.db.Close()
 }
 
 // responseHeader returns a populated etcd ResponseHeader containing the

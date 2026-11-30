@@ -52,7 +52,7 @@ func (db *database) selectRecord(queryEnd string, latestPerKey bool, excludeDele
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var row proto.Record
 		var createdAtStr string
@@ -159,7 +159,7 @@ func (db *database) FindRecordsBy(whereQuery string, whereArgs []any, revision i
 	if err != nil {
 		return nil, 0, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	// Parse query results - first row is always metadata, subsequent rows are records
 	var records []*proto.Record
@@ -289,7 +289,7 @@ func (db *database) FindRecordsForRangeStream(whereQuery string, whereArgs []any
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var records []*proto.Record
 
@@ -393,7 +393,7 @@ func (db *database) FindRecordByRev(rev int64) (record *proto.Record, err error)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	if !rows.Next() {
 		return nil, sql.ErrNoRows
