@@ -248,7 +248,11 @@ func (w *Worker) createSnapshot(upToRevision int64) {
 	w.logger.Debug("snapshot file written successfully", "temp_file", tempFilePath)
 
 	// Close temp file before upload
-	tempFile.Close()
+	if err := tempFile.Close(); err != nil {
+		w.logger.Error("failed to close snapshot file", "temp_file", tempFilePath, "error", err)
+		w.observeSnapshot("error", snapshotStart)
+		return
+	}
 
 	// Upload snapshot to object storage
 	snapshotKey := datastore.SnapshotKey(upToRevision)
@@ -295,7 +299,6 @@ func (w *Worker) observeSnapshot(result string, start time.Time) {
 func (w *Worker) writeSnapshotFile(file *os.File, records []*proto.Record, upToRevision int64) error {
 	// Create buffered writer
 	buffer := bufio.NewWriter(file)
-	defer buffer.Flush()
 
 	// Create datafile writer for snapshot
 	writer, err := datafile.NewWriter(buffer, proto.FileKind_KIND_SNAPSHOT, int64(len(records)), w.config.NodeID)
@@ -315,6 +318,11 @@ func (w *Worker) writeSnapshotFile(file *os.File, records []*proto.Record, upToR
 	err = writer.Close()
 	if err != nil {
 		return fmt.Errorf("failed to close datafile writer: %w", err)
+	}
+
+	err = buffer.Flush()
+	if err != nil {
+		return fmt.Errorf("failed to flush snapshot file: %w", err)
 	}
 
 	return nil

@@ -49,7 +49,7 @@ func NewReader(buffer *bufio.Reader, expectKind *pb.FileKind) (*Reader, error) {
 
 	// Check kind matches expected
 	if expectKind != nil && *expectKind != header.Kind {
-		return nil, fmt.Errorf("expected kind mismatch - expected %d, got %d", expectKind, header.Kind)
+		return nil, fmt.Errorf("expected kind mismatch - expected %d, got %d", *expectKind, header.Kind)
 	}
 
 	// Validate compression type

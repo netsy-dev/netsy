@@ -43,5 +43,8 @@ func main() {
 		fmt.Println(string(data))
 	}
 
-	reader.Close()
+	if _, err := reader.Close(); err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
 }
