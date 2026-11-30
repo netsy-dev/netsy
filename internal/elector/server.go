@@ -66,6 +66,10 @@ type Server struct {
 	// after the Primary has been cleared from ClusterState.
 	previousPrimary atomic.Pointer[nodestate.NodeInfo]
 
+	// pushMu serializes cluster state pushes, so a node count push never
+	// overtakes an election or clear-primary push.
+	pushMu sync.Mutex
+
 	metrics      *Metrics
 	retryMetrics *metrics.RetryMetrics
 
@@ -156,6 +160,7 @@ func (s *Server) RegisterNode(ctx context.Context, req *proto.RegisterNodeReques
 		return nil, status.Errorf(codes.Internal, "failed to allocate member_id: %v", err)
 	}
 
+	countBefore := s.nodeMap.Count()
 	s.nodeMap.Add(NodeEntry{
 		NodeID:                 req.GetNodeId(),
 		MemberID:               memberID,
@@ -176,6 +181,10 @@ func (s *Server) RegisterNode(ctx context.Context, req *proto.RegisterNodeReques
 		"trigger", "direct",
 		"duration_ms", time.Since(regStart).Milliseconds(),
 	)
+
+	if cs.NodeCount != countBefore {
+		s.pushNodeCount(ctx)
+	}
 
 	return &proto.RegisterNodeResponse{
 		MemberId:     memberID,
@@ -214,6 +223,8 @@ func (s *Server) DeregisterNode(ctx context.Context, req *proto.DeregisterNodeRe
 
 	if cs := s.state.ClusterState(); cs.Primary.NodeID == nodeID {
 		s.clearPrimary(ctx, "primary deregistered via RPC")
+	} else if hasMember {
+		s.pushNodeCount(ctx)
 	}
 
 	return &emptypb.Empty{}, nil

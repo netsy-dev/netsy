@@ -12,6 +12,7 @@ import (
 
 	"github.com/netsy-dev/netsy/internal/discovery"
 	"github.com/netsy-dev/netsy/internal/nodestate"
+	"github.com/netsy-dev/netsy/internal/peerclient"
 	"github.com/netsy-dev/netsy/internal/proto"
 	"github.com/netsy-dev/netsy/internal/storage"
 )
@@ -170,5 +171,74 @@ func TestStaleRegistrationReuseMemberID(t *testing.T) {
 
 	if srv.nodeMap.Count() != 1 {
 		t.Fatalf("node map count = %d, want 1", srv.nodeMap.Count())
+	}
+}
+
+// TestRegistrationUpdatesPrimaryNodeCount verifies that Nodes registering
+// or deregistering after the Primary was elected update the Primary's
+// NodeCount, which it uses to size majority quorum. Without this, a Primary
+// elected before its Replicas registered keeps NodeCount 1 and never uses
+// the quorum write path.
+func TestRegistrationUpdatesPrimaryNodeCount(t *testing.T) {
+	store := storage.NewMemoryStore()
+	state := nodestate.New(slog.Default())
+	_ = state.SetElector(nodestate.ElectorLeader)
+	mgr := peerclient.NewManager(slog.Default(), "node-a", nil, state)
+
+	srv := NewServer(
+		slog.Default(),
+		"test-cluster",
+		store,
+		state,
+		time.Second,
+		0,
+		2,
+		"node-a", 0, nil, -1, 0, mgr, nil, nil,
+	)
+	srv.nodeMap.SetReady()
+
+	mf := discovery.MembersFile{ClusterID: "test-cluster", Members: make(map[string]uint64)}
+	if err := discovery.WriteMembersFile(context.Background(), store, mf); err != nil {
+		t.Fatalf("seed members.json: %v", err)
+	}
+
+	register := func(nodeID string) {
+		t.Helper()
+		if _, err := srv.RegisterNode(context.Background(), &proto.RegisterNodeRequest{
+			NodeId:                 nodeID,
+			ClientAdvertiseAddress: nodeID + ":2378",
+			PeerAdvertiseAddress:   nodeID + ":2381",
+		}); err != nil {
+			t.Fatalf("RegisterNode(%s) error = %v", nodeID, err)
+		}
+	}
+
+	// node-a, the Elector, registers and is elected Primary while alone.
+	register("node-a")
+	srv.pushClusterState(context.Background(), nodestate.NodeInfo{NodeID: "node-a", PeerAdvertiseAddr: "node-a:2381"})
+	if got := state.ClusterState().NodeCount; got != 1 {
+		t.Fatalf("NodeCount after election = %d, want 1", got)
+	}
+
+	register("node-b")
+	register("node-c")
+	if got := state.ClusterState().NodeCount; got != 3 {
+		t.Fatalf("NodeCount after Replicas registered = %d, want 3", got)
+	}
+
+	// Re-registering a known Node leaves the count unchanged.
+	register("node-c")
+	if got := state.ClusterState().NodeCount; got != 3 {
+		t.Fatalf("NodeCount after re-registration = %d, want 3", got)
+	}
+
+	if _, err := srv.DeregisterNode(context.Background(), &proto.DeregisterNodeRequest{NodeId: "node-c"}); err != nil {
+		t.Fatalf("DeregisterNode error = %v", err)
+	}
+	if got := state.ClusterState().NodeCount; got != 2 {
+		t.Fatalf("NodeCount after deregistration = %d, want 2", got)
+	}
+	if got := state.ClusterState().Primary.NodeID; got != "node-a" {
+		t.Fatalf("Primary = %q, want node-a", got)
 	}
 }

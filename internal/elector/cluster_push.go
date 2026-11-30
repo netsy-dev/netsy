@@ -24,6 +24,9 @@ const pushTimeout = 5 * time.Second
 // updated inside ApplyClusterState, which ensures that the role-change
 // callback fires correctly (it compares old vs new Primary).
 func (s *Server) pushClusterState(ctx context.Context, primary nodestate.NodeInfo) {
+	s.pushMu.Lock()
+	defer s.pushMu.Unlock()
+
 	cs := s.state.ClusterState()
 	cs.Primary = primary
 	cs.NodeCount = s.nodeMap.Count()
@@ -90,4 +93,36 @@ func (s *Server) pushClusterState(ctx context.Context, primary nodestate.NodeInf
 		}(e.NodeID, e.PeerAdvertiseAddress)
 	}
 	wg.Wait()
+}
+
+// pushNodeCount sends the current registered node count to the Primary.
+// The Primary sizes quorum from it, and role-change pushes alone would
+// leave it stale when Nodes register or deregister after the election.
+// It does nothing when no Primary is set, since the next election push
+// carries the count, and pushing an empty Primary would demote an active
+// one. Failures are logged; the next count change or role change retries.
+func (s *Server) pushNodeCount(ctx context.Context) {
+	s.pushMu.Lock()
+	defer s.pushMu.Unlock()
+
+	cs := s.state.ClusterState()
+	if cs.Primary.NodeID == "" {
+		return
+	}
+	cs.NodeCount = s.nodeMap.Count()
+
+	if cs.Primary.NodeID == s.localNodeID {
+		s.peers.ApplyClusterState(ctx, cs)
+		return
+	}
+
+	pushCtx, cancel := context.WithTimeout(ctx, pushTimeout)
+	defer cancel()
+	if err := s.peers.PushClusterStateTo(pushCtx, cs.Primary.PeerAdvertiseAddr, nodestate.ClusterStateToProto(cs)); err != nil {
+		s.logger.Warn("failed to push node count to primary",
+			"node_id", cs.Primary.NodeID,
+			"node_count", cs.NodeCount,
+			"error", err,
+		)
+	}
 }

@@ -140,6 +140,10 @@ func (s *Server) checkNodeHealth(ctx context.Context) {
 			return
 		}
 	}
+
+	if len(toDeregistered) > 0 {
+		s.pushNodeCount(ctx)
+	}
 }
 
 // clearPrimary saves the current Primary as previousPrimary for the
