@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Build stage - using alpine with musl for static CGO build
-FROM golang:1.26-alpine AS builder
+FROM golang:1.27-alpine AS builder
 WORKDIR /workspace
 
 # Install build dependencies for CGO/SQLite

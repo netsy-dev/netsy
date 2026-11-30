@@ -56,7 +56,7 @@ setup: ## Verify required tools and enable git hooks
 	@command -v air >/dev/null 2>&1 || { echo "air is required but not installed (go install github.com/air-verse/air@latest)"; exit 1; }
 	@command -v overmind >/dev/null 2>&1 || { echo "overmind is required but not installed (brew install overmind)"; exit 1; }
 	@command -v shellcheck >/dev/null 2>&1 || { echo "shellcheck is required but not installed"; exit 1; }
-	@go tool golangci-lint version >/dev/null 2>&1 || { echo "golangci-lint is required (run 'go get -tool github.com/golangci/golangci-lint/cmd/golangci-lint@latest')"; exit 1; }
+	@go tool golangci-lint version >/dev/null 2>&1 || { echo "golangci-lint is required (run 'go get -tool github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest')"; exit 1; }
 	@echo "All required tools are installed."
 	@cp scripts/git-hooks/pre-commit .git/hooks/pre-commit
 	@chmod +x .git/hooks/pre-commit
