@@ -140,6 +140,11 @@ func NewRootCmd() *cobra.Command {
 		// Add cluster_id and node_id as default attributes on all log entries.
 		filteredLogger = filteredLogger.With("cluster_id", c.ClusterID, "node_id", c.NodeID)
 
+		for _, d := range c.DeprecatedSettings() {
+			filteredLogger.Warn("deprecated config setting, will be removed in v2.0.0",
+				"key", d.Key, "replacement", d.Replacement)
+		}
+
 		// Initialise node state (Loading / Follower / Replica)
 		state := nodestate.New(filteredLogger)
 

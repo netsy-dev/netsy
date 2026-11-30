@@ -124,7 +124,7 @@ func NewServer(
 			storageClient,
 			conf.NodeID,
 			conf.Replication.ChunkBuffer.ThresholdSizeMB,
-			conf.Replication.ChunkBuffer.ThresholdAgeMinutes,
+			conf.Replication.ChunkBuffer.ThresholdAge.Duration,
 			storageMetrics,
 		),
 		heartbeatInterval: heartbeatInterval,

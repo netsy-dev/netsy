@@ -28,7 +28,7 @@ Exits with code `0` and a success message if valid, or code `1` with error detai
 - `elector.degradation_count` must be >= 1
 - `replication.degradation_count` must be >= 1
 - `elector.primary_prior_timeout` must be >= `elector.degradation_count` × `heartbeat_interval` — the Elector must not give up waiting for the previous Primary before it would even be marked Degraded
-- `replication.chunk_buffer.threshold_age_minutes` must be > 0 when `replication.quorum` is not `0` — without a time-based flush, a low-write cluster could hold unflushed data in memory indefinitely
+- `replication.chunk_buffer.threshold_age` must be a positive duration, such as `"1m"`, when `replication.quorum` is not `0` — without a time-based flush, a low-write cluster could hold unflushed data in memory indefinitely
 
 ## Per-Node Settings (environment variables)
 
@@ -121,7 +121,7 @@ netsy --config /etc/netsy/config.jsonc
     // Buffer for async object storage writes
     "chunk_buffer": {
       "threshold_size_mb": 4,         // flush chunk buffer to object storage when it exceeds this size
-      "threshold_age_minutes": 1      // flush chunk buffer to object storage after this duration
+      "threshold_age": "1m"           // flush chunk buffer to object storage after this duration
     }
   },
 
@@ -132,6 +132,7 @@ netsy --config /etc/netsy/config.jsonc
     "threshold_age_minutes": 0,       // create snapshot after N minutes since last snapshot (0 = disabled)
     "cleanup_batch_size": 250,        // chunk objects deleted per cleanup batch after a snapshot
     "cleanup_batch_interval": "1s",   // pause between cleanup batches
+    "cleanup_retry_interval": "1m",   // wait before retrying a cleanup run that failed
     "cleanup_strategy": "auto"        // how cleanup finds chunks to delete: auto, list, or direct
   },
 
@@ -174,16 +175,25 @@ GCS example:
 | `replication.quorum` | `-1` | Quorum config: `-1` (majority), `0` (disabled), positive int (static) |
 | `replication.degradation_count` | `2` | Number of consecutive missed Heartbeats/Receipts before Replica is excluded from quorum; the Primary may also mark a Replica `Degraded` immediately on quorum receipt timeout |
 | `replication.chunk_buffer.threshold_size_mb` | — | Chunk Buffer size-based flush threshold |
-| `replication.chunk_buffer.threshold_age_minutes` | — | Chunk Buffer time-based flush threshold |
+| `replication.chunk_buffer.threshold_age` | — | Chunk Buffer time-based flush threshold, as a duration such as `1m` |
 | `snapshot.threshold_records` | `10000` | Snapshot after N records |
 | `snapshot.threshold_size_mb` | `10000` | Snapshot when chunks exceed N MB |
 | `snapshot.threshold_age_minutes` | `0` | Snapshot after N minutes (`0` = disabled) |
 | `snapshot.cleanup_batch_size` | `250` | Chunk objects deleted per batch when cleaning up Chunk files covered by a Snapshot |
 | `snapshot.cleanup_batch_interval` | `1s` | Pause between cleanup batches, to keep deletes from competing with Chunk writes |
+| `snapshot.cleanup_retry_interval` | `1m` | Wait before retrying a cleanup run in which any delete failed, so it is retried even when no new Snapshot arrives |
 | `snapshot.cleanup_strategy` | `auto` | `list` lists Chunk files before deleting them; `direct` deletes computed Chunk keys without listing; `auto` uses `direct` when the backend supports bulk delete, else `list`. Use `list` on versioned buckets, where deleting a missing key still creates a delete marker |
 | `compaction_interval` | — | Compaction scheduling interval |
 
 For replication, the heartbeat-based degradation window is `heartbeat_interval × replication.degradation_count`. If that window is longer than the quorum receipt timeout, a Replica may be marked `Degraded` immediately on quorum timeout and then recover quickly on a subsequent Heartbeat or Receipt.
+
+### Deprecated Settings
+
+These settings still work but log a warning at startup. They will be removed in v2.0.0.
+
+| Config Key | Deprecated In | Replacement |
+|---|---|---|
+| `replication.chunk_buffer.threshold_age_minutes` | v1.2.0 | `replication.chunk_buffer.threshold_age` (duration, e.g. `"1m"`). Setting both is an error. |
 
 ### Object Storage Connectivity (env vars)
 

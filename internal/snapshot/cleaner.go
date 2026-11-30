@@ -49,13 +49,17 @@ type Cleaner struct {
 // NewCleaner creates a new chunk cleanup worker.
 func NewCleaner(logger *slog.Logger, cfg *config.Config, storageClient storage.ObjectStorage, snapshotMetrics *Metrics) *Cleaner {
 	ctx, cancel := context.WithCancel(context.Background())
+	retryDelay := cfg.Snapshot.CleanupRetryInterval.Duration
+	if retryDelay <= 0 {
+		retryDelay = time.Minute
+	}
 	return &Cleaner{
 		logger:        logger,
 		config:        cfg,
 		storageClient: storageClient,
 		metrics:       snapshotMetrics,
 		wake:          make(chan struct{}, 1),
-		retryDelay:    time.Minute,
+		retryDelay:    retryDelay,
 		ctx:           ctx,
 		cancel:        cancel,
 		done:          make(chan struct{}),

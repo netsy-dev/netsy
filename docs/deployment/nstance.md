@@ -120,7 +120,7 @@ Define an instance template for Netsy nodes. The template delivers signed per-in
             "degradation_count": 2,
             "chunk_buffer": {
               "threshold_size_mb": 4,
-              "threshold_age_minutes": 1
+              "threshold_age": "1m"
             }
           },
           "snapshot": {

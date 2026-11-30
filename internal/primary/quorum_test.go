@@ -197,8 +197,7 @@ func TestQuorumRollbackAndRetryViaPath1(t *testing.T) {
 			Replication: config.ReplicationConfig{
 				Quorum: intPtr(-1),
 				ChunkBuffer: config.ChunkBufferConfig{
-					ThresholdSizeMB:     0,
-					ThresholdAgeMinutes: 0,
+					ThresholdSizeMB: 0,
 				},
 			},
 		},

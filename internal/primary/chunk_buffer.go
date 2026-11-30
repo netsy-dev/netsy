@@ -61,7 +61,7 @@ func newChunkBuffer(
 	storageClient storage.ObjectStorage,
 	leaderID string,
 	thresholdSizeMB int,
-	thresholdAgeMinutes int,
+	thresholdAge time.Duration,
 	storageMetrics *metrics.ObjectStorageMetrics,
 ) *chunkBuffer {
 	return &chunkBuffer{
@@ -70,7 +70,7 @@ func newChunkBuffer(
 		storageClient:  storageClient,
 		leaderID:       leaderID,
 		thresholdBytes: int64(thresholdSizeMB) * 1024 * 1024,
-		thresholdAge:   time.Duration(thresholdAgeMinutes) * time.Minute,
+		thresholdAge:   thresholdAge,
 		storageMetrics: storageMetrics,
 	}
 }

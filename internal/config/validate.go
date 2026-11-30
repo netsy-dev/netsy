@@ -115,9 +115,13 @@ func (c *Config) Validate() error {
 		)
 	}
 
-	// replication.chunk_buffer.threshold_age_minutes > 0 when quorum != 0
-	if *c.Replication.Quorum != 0 && c.Replication.ChunkBuffer.ThresholdAgeMinutes <= 0 {
-		return fmt.Errorf("replication.chunk_buffer.threshold_age_minutes must be > 0 when replication.quorum != 0")
+	// replication.chunk_buffer.threshold_age is a positive duration when quorum != 0
+	if age := c.Replication.ChunkBuffer.ThresholdAge.Duration; *c.Replication.Quorum != 0 && age <= 0 {
+		got := "is not set"
+		if age < 0 {
+			got = fmt.Sprintf("is %q", age)
+		}
+		return fmt.Errorf("replication.chunk_buffer.threshold_age %s; it must be a positive duration such as \"1m\" when replication.quorum != 0", got)
 	}
 
 	return nil

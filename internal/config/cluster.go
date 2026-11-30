@@ -46,7 +46,11 @@ type ReplicationConfig struct {
 }
 
 type ChunkBufferConfig struct {
-	ThresholdSizeMB     int `json:"threshold_size_mb"`
+	ThresholdSizeMB int      `json:"threshold_size_mb"`
+	ThresholdAge    Duration `json:"threshold_age"`
+
+	// Deprecated: use ThresholdAge. LoadClusterConfig copies it into
+	// ThresholdAge. Removed in v2.0.0.
 	ThresholdAgeMinutes int `json:"threshold_age_minutes"`
 }
 
@@ -57,6 +61,7 @@ type SnapshotConfig struct {
 
 	CleanupBatchSize     int      `json:"cleanup_batch_size"`     // default 250
 	CleanupBatchInterval Duration `json:"cleanup_batch_interval"` // default "1s"
+	CleanupRetryInterval Duration `json:"cleanup_retry_interval"` // default "1m"
 
 	// CleanupStrategy controls how chunk cleanup discovers keys to delete:
 	//   "auto"   - direct deletion when the storage backend supports native
@@ -69,6 +74,26 @@ type SnapshotConfig struct {
 	//              than delete (e.g. S3), at the cost of more delete calls
 	//              under batched/async chunk writes.
 	CleanupStrategy string `json:"cleanup_strategy"` // default "auto"
+}
+
+// DeprecatedSetting is a deprecated config key that a config file sets.
+type DeprecatedSetting struct {
+	Key         string
+	Replacement string
+}
+
+// DeprecatedSettings returns the deprecated keys this config sets, so
+// startup can warn about each. Every deprecated key belongs here until
+// v2.0.0 removes it.
+func (cc ClusterConfig) DeprecatedSettings() []DeprecatedSetting {
+	var settings []DeprecatedSetting
+	if cc.Replication.ChunkBuffer.ThresholdAgeMinutes != 0 {
+		settings = append(settings, DeprecatedSetting{
+			Key:         "replication.chunk_buffer.threshold_age_minutes",
+			Replacement: "replication.chunk_buffer.threshold_age",
+		})
+	}
+	return settings
 }
 
 // LoadClusterConfig reads a JSONC config file, converts it to JSON, and unmarshals it.
@@ -111,6 +136,12 @@ func LoadClusterConfig(path string) (ClusterConfig, error) {
 	if cc.Replication.DegradationCount == 0 {
 		cc.Replication.DegradationCount = 2
 	}
+	if cc.Replication.ChunkBuffer.ThresholdAgeMinutes != 0 {
+		if cc.Replication.ChunkBuffer.ThresholdAge.Duration != 0 {
+			return ClusterConfig{}, fmt.Errorf("replication.chunk_buffer: set threshold_age or the deprecated threshold_age_minutes, not both")
+		}
+		cc.Replication.ChunkBuffer.ThresholdAge.Duration = time.Duration(cc.Replication.ChunkBuffer.ThresholdAgeMinutes) * time.Minute
+	}
 	if cc.Snapshot.ThresholdRecords == 0 {
 		cc.Snapshot.ThresholdRecords = 10000
 	}
@@ -122,6 +153,9 @@ func LoadClusterConfig(path string) (ClusterConfig, error) {
 	}
 	if cc.Snapshot.CleanupBatchInterval.Duration == 0 {
 		cc.Snapshot.CleanupBatchInterval.Duration = time.Second
+	}
+	if cc.Snapshot.CleanupRetryInterval.Duration == 0 {
+		cc.Snapshot.CleanupRetryInterval.Duration = time.Minute
 	}
 	if cc.Snapshot.CleanupStrategy == "" {
 		cc.Snapshot.CleanupStrategy = "auto"

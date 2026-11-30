@@ -65,6 +65,7 @@ overmind echo s3
 - **Dependencies**: never add new Go module dependencies without explicit confirmation
 - **TODOs**: leave existing TODOs unless they are directly related to the current task
 - **Style**: straightforward, idiomatic Go
+- **Deprecations**: never remove or rename a config key, flag, or public API in a v1.x release. Keep the old name working, mark the Go field or function `// Deprecated: ... Removed in v2.0.0.`, return config keys from `ClusterConfig.DeprecatedSettings` so startup warns about them, and add it to the Deprecated Settings table in `docs/deployment/config.md`. That table is the removal list for v2.0.0
 
 ## Directory Structure
 

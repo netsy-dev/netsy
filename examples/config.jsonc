@@ -29,7 +29,7 @@
     "degradation_count": 2,
     "chunk_buffer": {
       "threshold_size_mb": 4,
-      "threshold_age_minutes": 1
+      "threshold_age": "1m"
     }
   },
   // Snapshot creation thresholds
@@ -39,6 +39,7 @@
     "threshold_age_minutes": 0,
     "cleanup_batch_size": 250,
     "cleanup_batch_interval": "1s",
+    "cleanup_retry_interval": "1m",
     "cleanup_strategy": "auto"
   },
   // How often the Primary schedules compaction across all Nodes
