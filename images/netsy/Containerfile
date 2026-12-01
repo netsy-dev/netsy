@@ -2,12 +2,15 @@
 # Copyright The Netsy Authors
 # SPDX-License-Identifier: Apache-2.0
 
-# Build stage - using alpine with musl for static CGO build
-FROM golang:1.27-alpine AS builder
+# Build stage: glibc toolchain (gcc, libc6-dev, make, git) for the CGO SQLite build
+FROM golang:1.27.4-trixie@sha256:430985542100b871e108ccc00e8dcc5eef08ca14ee5825e98ebf563d8ffec4ee AS builder
 WORKDIR /workspace
 
-# Install build dependencies for CGO/SQLite
-RUN apk add --no-cache musl-dev gcc make git
+ARG BUILD_VERSION=dev
+ARG BUILD_DATE=unknown
+ARG COMMIT_HASH=unknown
+ARG COMMIT_DATE=unknown
+ARG COMMIT_BRANCH=unknown
 
 # Copy go mod files
 COPY go.mod go.sum ./
@@ -17,17 +20,39 @@ RUN go mod download
 COPY . .
 
 # Build the server (requires CGO for SQLite)
-RUN GOOS=linux CC=gcc CXX=g++ make build
+RUN make build GOOS=linux \
+    BUILD_VERSION="${BUILD_VERSION}" \
+    BUILD_DATE="${BUILD_DATE}" \
+    COMMIT_HASH="${COMMIT_HASH}" \
+    COMMIT_DATE="${COMMIT_DATE}" \
+    COMMIT_BRANCH="${COMMIT_BRANCH}"
 
-# Runtime stage
-FROM gcr.io/distroless/static:nonroot
-WORKDIR /
+# Fail the build if the binary needs a library the runtime image lacks.
+# base-nossl provides glibc (libc, libm, libdl, libpthread, libresolv) only.
+RUN ldd bin/netsy && \
+    ! ldd bin/netsy | grep -v -E '^\s*(linux-vdso|/lib.*/ld-linux|lib(c|m|dl|pthread|resolv)\.so\.[0-9]+ )'
+
+# Runtime stage: glibc without OpenSSL (Netsy uses Go's crypto/tls)
+FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:4006ac92504be607b70de01d1f64f38288c69fcd8faa820f6d3aed266ea32ac5
+
+ARG BUILD_VERSION=dev
+ARG BUILD_DATE=unknown
+ARG COMMIT_HASH=unknown
+
+LABEL org.opencontainers.image.title="Netsy" \
+      org.opencontainers.image.description="An etcd-compatible key-value store backed by object storage" \
+      org.opencontainers.image.source="https://github.com/netsy-dev/netsy" \
+      org.opencontainers.image.documentation="https://netsy.dev" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.version="${BUILD_VERSION}" \
+      org.opencontainers.image.created="${BUILD_DATE}" \
+      org.opencontainers.image.revision="${COMMIT_HASH}"
 
 # Copy the builder artefacts
 COPY --from=builder /workspace/bin/netsy /usr/bin/netsy
 COPY --from=builder /workspace/bin/version.txt /usr/share/netsy/version.txt
 
-# Use distroless nonroot user
-USER nonroot:nonroot
+# Use distroless nonroot user (numeric so Kubernetes runAsNonRoot can verify it)
+USER 65532:65532
 
 ENTRYPOINT ["/usr/bin/netsy"]

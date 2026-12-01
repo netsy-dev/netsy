@@ -15,21 +15,22 @@ CURRENT := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 
 VERSION_TAG=$(shell if git diff --quiet && git diff --cached --quiet; then git describe --tags --exact-match 2>/dev/null; fi)
 BUILD_VERSION=$(if $(VERSION_TAG),$(VERSION_TAG),dev)
-BUILD_DATE=$(shell date -u '+%Y-%m-%dT%H:%M:%S')
-COMMIT_HASH=$(shell git rev-parse --short HEAD)
-COMMIT_DATE=$(shell git log -1 --format=%cd --date=format:'%Y-%m-%dT%H:%M:%S')
+BUILD_DATE=$(shell date -u '+%Y-%m-%dT%H:%M:%SZ')
+COMMIT_HASH=$(shell git rev-parse HEAD)
+COMMIT_DATE=$(shell TZ=UTC git log -1 --format=%cd --date=format-local:'%Y-%m-%dT%H:%M:%SZ')
 COMMIT_BRANCH=$(shell git rev-parse --abbrev-ref HEAD)
+
+IMAGE ?= ghcr.io/netsy-dev/netsy:dev
 
 # Cross-compilation settings, defaulting OS/ARCH to the current platform
 GOOS ?= $(shell go env GOOS)
 GOARCH ?= $(shell go env GOARCH)
+# CGO is required for SQLite. Linux builds link glibc dynamically; musl is not supported.
 CGO_ENABLED=1
-EXTRA_LD_FLAGS=
 CC ?= cc
 CXX ?= c++
 ifeq ($(GOOS),linux)
 	BUILD_TAGS=linux
-	EXTRA_LD_FLAGS=-extldflags -static
 else ifeq ($(GOOS),darwin)
 	ifeq ($(GOARCH),amd64)
 		BUILD_TAGS=darwin amd64
@@ -98,7 +99,7 @@ build: ## Build the netsy binary
 	go build $(if $(BUILD_TAGS),-tags "$(BUILD_TAGS)") \
 	    -o $(BINDIR)/$(BINARY_NAME) \
 		-trimpath \
-		-ldflags "$(EXTRA_LD_FLAGS) \
+		-ldflags " \
 		-X $(BUILDVARS_PKG).buildVersion=$(BUILD_VERSION) \
 		-X $(BUILDVARS_PKG).buildDate=$(BUILD_DATE) \
 		-X $(BUILDVARS_PKG).commitHash=$(COMMIT_HASH) \
@@ -117,8 +118,14 @@ proto: ## Generate Go files from protobuf definitions
 clean: stop ## Force-stop dev environment and remove build artifacts and temp files
 	rm -rf $(BINDIR) temp/
 
-image: ## Build container image
-	docker build -f images/netsy/Containerfile -t ghcr.io/netsy-dev/netsy:latest .
+image: ## Build container image (IMAGE=ghcr.io/netsy-dev/netsy:dev)
+	docker build --load -f images/netsy/Containerfile -t $(IMAGE) \
+		--build-arg BUILD_VERSION=$(BUILD_VERSION) \
+		--build-arg BUILD_DATE=$(BUILD_DATE) \
+		--build-arg COMMIT_HASH=$(COMMIT_HASH) \
+		--build-arg COMMIT_DATE=$(COMMIT_DATE) \
+		--build-arg COMMIT_BRANCH=$(COMMIT_BRANCH) \
+		.
 
 ##@ Dev Environment
 define archive-logs

@@ -9,13 +9,13 @@ package buildvars
 // field so etcd clients can identify the compatibility target.
 const EtcdCompatVersion = "3.7.0"
 
-// set during build time
+// set during build time via linker -X flags
 var (
-	buildVersion = ""
-	buildDate    = ""
-	commitHash   = ""
-	commitDate   = ""
-	commitBranch = ""
+	buildVersion = "dev"
+	buildDate    = "unknown"
+	commitHash   = "unknown"
+	commitDate   = "unknown"
+	commitBranch = "unknown"
 )
 
 // BuildVersion returns immutable build version

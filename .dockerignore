@@ -1,0 +1,13 @@
+# Netsy <https://netsy.dev>
+# Copyright The Netsy Authors
+# SPDX-License-Identifier: Apache-2.0
+
+.git
+.amp
+.cache
+bin
+dist
+temp
+tmp
+default.etcd
+*.netsy
