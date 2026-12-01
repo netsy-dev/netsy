@@ -58,6 +58,13 @@ type Sender struct {
 	electorHeartbeatSent atomic.Bool
 	primaryHeartbeatSent atomic.Bool
 
+	// caughtUp, once set, ties a Replica's health to its Follow stream.
+	caughtUp atomic.Pointer[func() bool]
+
+	// behindCadences counts consecutive cadences in which a Replica with a
+	// remote Primary was not caught up. Only accessed by the heartbeat loop.
+	behindCadences int
+
 	retryMetrics *metrics.RetryMetrics
 }
 
@@ -91,6 +98,21 @@ func (s *Sender) SetPrimarySelfDegradeFunc(fn PrimarySelfDegradeFunc) {
 	s.onPrimarySelfDegrade = fn
 }
 
+// followLagCadences is how many consecutive heartbeat cadences a Replica may
+// spend not caught up with a remote Primary before it self-degrades. It
+// covers a Follow reconnect and a short replay.
+const followLagCadences = 3
+
+// EnableRecovery ties a Replica's health to caughtUp, which reports
+// whether it holds every committed record on a live Follow stream. A Healthy
+// Replica that stays behind a remote Primary for followLagCadences degrades,
+// and a Degraded Replica returns to Healthy after a cadence in which every
+// heartbeat succeeded and it is caught up. Call it once Loading has
+// completed, so it never races the Loading flow's own transition to Healthy.
+func (s *Sender) EnableRecovery(caughtUp func() bool) {
+	s.caughtUp.Store(&caughtUp)
+}
+
 // MarkReceiptSent records that a Receipt was just sent to the Primary,
 // resetting the standalone heartbeat timer. Called by the replication
 // stream (Follow) layer each time a Receipt is sent.
@@ -116,23 +138,32 @@ func (s *Sender) runLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			var wg sync.WaitGroup
-			wg.Add(2)
-			go func() { defer wg.Done(); s.sendToElector(ctx) }()
-			go func() { defer wg.Done(); s.sendToPrimaryIfNeeded(ctx) }()
-			wg.Wait()
+			s.sendHeartbeats(ctx)
 		}
 	}
 }
 
+// sendHeartbeats sends one cadence of heartbeats to the Elector and Primary,
+// then updates a Replica's health from its Follow stream.
+func (s *Sender) sendHeartbeats(ctx context.Context) {
+	var wg sync.WaitGroup
+	var electorOK, primaryOK bool
+	wg.Add(2)
+	go func() { defer wg.Done(); electorOK = s.sendToElector(ctx) }()
+	go func() { defer wg.Done(); primaryOK = s.sendToPrimaryIfNeeded(ctx) }()
+	wg.Wait()
+	s.recoverIfCaughtUp(ctx, electorOK && primaryOK)
+}
+
 // sendToElector sends one heartbeat to the current Elector, retrying once
-// immediately before self-degrading this node.
-func (s *Sender) sendToElector(ctx context.Context) {
+// immediately before self-degrading this node. It reports whether the
+// heartbeat was delivered.
+func (s *Sender) sendToElector(ctx context.Context) bool {
 	cs := s.state.ClusterState()
 	client := s.peers.ElectorClient()
 
 	if client == nil {
-		return
+		return false
 	}
 
 	ns := s.BuildNodeState()
@@ -157,7 +188,7 @@ func (s *Sender) sendToElector(ctx context.Context) {
 				"error", err,
 			)
 			s.degradeSelf("elector heartbeat failed after retry", err)
-			return
+			return false
 		}
 	}
 
@@ -171,11 +202,13 @@ func (s *Sender) sendToElector(ctx context.Context) {
 	if cs.Elector.NodeID != "" && cs.Elector.NodeID == cs.Primary.NodeID {
 		s.lastReceiptSent.Store(time.Now().UnixNano())
 	}
+	return true
 }
 
 // sendToPrimaryIfNeeded sends a standalone heartbeat to the Primary when the
-// replication heartbeat cadence has elapsed without a recent Receipt.
-func (s *Sender) sendToPrimaryIfNeeded(ctx context.Context) {
+// replication heartbeat cadence has elapsed without a recent Receipt. It
+// reports false only when the Primary could not be reached.
+func (s *Sender) sendToPrimaryIfNeeded(ctx context.Context) bool {
 	cs := s.state.ClusterState()
 
 	// Clear lastReceiptSent when the Primary changes so a receipt to
@@ -193,12 +226,12 @@ func (s *Sender) sendToPrimaryIfNeeded(ctx context.Context) {
 	isPrimary := cs.Primary.NodeID != "" && cs.Primary.NodeID == s.nodeID
 
 	if sameNode || isPrimary {
-		return
+		return true
 	}
 
 	client := s.peers.PrimaryClient()
 	if client == nil {
-		return
+		return false
 	}
 
 	// Only send if no Receipt (or elector heartbeat covering primary)
@@ -207,7 +240,7 @@ func (s *Sender) sendToPrimaryIfNeeded(ctx context.Context) {
 	if lastReceipt > 0 {
 		elapsed := time.Duration(time.Now().UnixNano() - lastReceipt)
 		if elapsed < s.interval {
-			return
+			return true
 		}
 	}
 
@@ -233,13 +266,14 @@ func (s *Sender) sendToPrimaryIfNeeded(ctx context.Context) {
 				"error", err,
 			)
 			s.degradeSelf("primary heartbeat failed after retry", err)
-			return
+			return false
 		}
 	}
 
 	if !s.primaryHeartbeatSent.Swap(true) {
 		s.logger.Info("first primary heartbeat sent", "target", cs.Primary.NodeID)
 	}
+	return true
 }
 
 // BuildNodeState constructs the heartbeat payload sent to the Elector or
@@ -287,4 +321,35 @@ func (s *Sender) degradeSelf(reason string, cause error) {
 	if wasPrimary && s.onPrimarySelfDegrade != nil {
 		s.onPrimarySelfDegrade()
 	}
+}
+
+// recoverIfCaughtUp degrades a Healthy Replica that has stayed behind a
+// remote Primary for followLagCadences, and returns a Degraded Replica to
+// Healthy once it is caught up and heartbeatsOK reports that every heartbeat
+// this cadence was delivered, so the cause of a heartbeat-based
+// self-degradation has cleared. A Primary is never changed here because it
+// drains and restarts when it degrades.
+func (s *Sender) recoverIfCaughtUp(ctx context.Context, heartbeatsOK bool) {
+	caughtUp := s.caughtUp.Load()
+	primary := s.state.ClusterState().Primary.NodeID
+	if caughtUp == nil || ctx.Err() != nil || s.state.Primary() != nodestate.PrimaryReplica || primary == "" || primary == s.nodeID {
+		s.behindCadences = 0
+		return
+	}
+	if !(*caughtUp)() {
+		s.behindCadences++
+		if s.behindCadences >= followLagCadences {
+			s.degradeSelf("replica is not following the primary", nil)
+		}
+		return
+	}
+	s.behindCadences = 0
+	if !heartbeatsOK || s.state.Health() != nodestate.HealthDegraded {
+		return
+	}
+	if err := s.state.SetHealth(nodestate.HealthHealthy); err != nil {
+		s.logger.Warn("failed to recover replica to healthy", "error", err)
+		return
+	}
+	s.logger.Info("replica recovered to healthy")
 }

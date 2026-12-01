@@ -72,7 +72,7 @@ func (cs *ClientAPIServer) Watch(ws pb.Watch_WatchServer) error {
 			// TODO: add jitter so we don't send updates to all watchers at the same time
 			time.Second*5,
 			true,
-			w.ReportProgressOnInterval(cs.state.Committed, cs.logger),
+			w.ReportProgressOnInterval(cs.watchManager.DeliveredRevision, cs.logger),
 		)
 	}()
 
@@ -117,17 +117,17 @@ watchLoop:
 		}
 		if cr := msg.GetCreateRequest(); cr != nil {
 			// handle watch create request
-			w.CreateWatch(cr, cs.state.Committed(), cs.state.Compaction(), cs.watchManager.WatchAdmissionFloor, cs.db.GetRevision, cs.logger)
+			w.CreateWatch(cr, cs.watchManager.DeliveredRevision(), cs.state.Compaction(), cs.watchManager.WatchAdmissionFloor, cs.db.GetRevision, cs.logger)
 			cs.updateWatchMetrics()
 		}
 		if cr := msg.GetCancelRequest(); cr != nil {
 			// handle watch cancel request
-			w.CancelWatch(cr.WatchId, cs.state.Committed(), nil, cs.logger)
+			w.CancelWatch(cr.WatchId, cs.watchManager.DeliveredRevision(), nil, cs.logger)
 			cs.updateWatchMetrics()
 		}
 		if pr := msg.GetProgressRequest(); pr != nil {
 			// handle watch progress request
-			_, _ = w.ReportProgressOnInterval(cs.state.Committed, cs.logger)(w.Client().Context())
+			_, _ = w.ReportProgressOnInterval(cs.watchManager.DeliveredRevision, cs.logger)(w.Client().Context())
 		}
 	}
 

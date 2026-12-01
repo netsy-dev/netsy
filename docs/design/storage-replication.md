@@ -16,9 +16,9 @@ If Netsy has enough Healthy Replicas to meet the configured quorum threshold, th
 
 Records uploaded to object storage are first stored in Chunk files, and later compacted into Snapshot files (at which point the Chunk files are removed). See [Netsy Data Files](data-files.md) for the file format specification.
 
-For asynchronous object storage writes (Quorum Transactions), records are accumulated in a Chunk Buffer in memory before being flushed as a single Chunk File upload. This amortises the cost of object storage writes across multiple records. The Chunk Buffer is flushed when it reaches a size threshold, after a time interval, or immediately when the Primary transitions to `Draining`. If the Chunk Buffer is full and cannot be flushed, the Primary transitions to `Draining`.
+For asynchronous object storage writes (Quorum Transactions), records are accumulated in a Chunk Buffer in memory before being flushed as a single Chunk File upload. This amortises the cost of object storage writes across multiple records. The Chunk Buffer is flushed when it reaches a size threshold, after a time interval, immediately when the Primary transitions to `Draining`, or as part of the next synchronous Object Storage Transaction. If the Chunk Buffer is full and cannot be flushed, the Primary transitions to `Draining`.
 
-For synchronous object storage writes (Object Storage Transactions), each record is written as an individual Chunk File upload immediately — the Chunk Buffer is not used.
+For synchronous object storage writes (Object Storage Transactions), each record is written as a Chunk File upload immediately. If the Chunk Buffer still holds records from earlier Quorum Transactions, they are included in the same Chunk File, so falling back to synchronous writes makes them durable with no extra upload.
 
 ## The Lifecycle of Transactions
 
@@ -36,9 +36,10 @@ To determine which to follow for any given transaction, the Netsy Primary keeps 
 2. Parse request, assign revision
 3. Begin SQLite transaction
 4. Insert record into SQLite (not committed)
-5. Write chunk and flush to object storage (synchronous). If the upload fails, it is retried once immediately.
+5. Write chunk and flush to object storage (synchronous). If the upload fails, it is retried once immediately. The retry succeeds if the Chunk File already exists with identical contents, since a failed upload may still have been stored.
+    - The chunk also includes any records still in the Chunk Buffer from earlier Quorum Transactions, unless a Chunk Buffer flush is already uploading them. This makes them durable as soon as the Primary falls back to this path, rather than after the Chunk Buffer's time threshold, and lets Replicas catching up find them in object storage. They leave the Chunk Buffer only once the upload succeeds. If a flush that was already uploading them fails, they stay in the Chunk Buffer and join the next synchronous chunk or Chunk Buffer flush. If the Primary stops first, the next Primary's preflight uploads them from SQLite. Object storage may then briefly hold a later revision than the earliest missing one, but a Node restoring from object storage only trusts the consecutive revisions it can confirm.
 6. Object storage fails after retry -> rollback SQLite transaction, return error to client.
-        - The Primary transitions to `Draining` and stops accepting new writes. The failed upload continues to be retried with exponential backoff. Once the upload succeeds, the Primary gives up leadership and restarts as a Replica (per normal Draining behavior), allowing a fresh Primary election.
+        - The Primary transitions to `Draining` and stops accepting new writes. The failed upload continues to be retried with exponential backoff, using the same Chunk File contents, since a failed upload may still have been stored. Once the upload succeeds, the Primary gives up leadership and restarts as a Replica (per normal Draining behavior), allowing a fresh Primary election.
 
    OR
    Object storage succeeds (first attempt or retry) -> commit SQLite transaction.
@@ -47,7 +48,7 @@ To determine which to follow for any given transaction, the Netsy Primary keeps 
             - note: asynchronously means do not wait for Receipt, though it is still tracked for health
         - Send updated `committed_revision` to Replicas as a logical Commit message on the replication stream
 
-7. Respond to client
+8. Respond to client
 
 ### 2. Quorum Transaction Logic
 
@@ -75,7 +76,7 @@ To determine which to follow for any given transaction, the Netsy Primary keeps 
     - `committed_revision` is NOT advanced — Replicas that stored this record treat it as tentative and will not serve it to clients
     - Immediately trigger buffer flush to object storage of any previously buffered records (separate goroutine)
     - Return error to client
-    - Client retries -> Primary now sees insufficient healthy Replicas for quorum -> follows Path 1
+    - The next write at the reused revision follows Path 1 even if quorum health has recovered: a late Receipt for the discarded record must never commit its replacement.
     - When the client retries via Path 1 (sync object storage), the same revision number is reused. Replicas that stored the tentative record will overwrite it when they receive the new record from the Primary, since records above `committed_revision` can be overwritten
 
 ### Switching Between Paths
@@ -119,3 +120,19 @@ Likewise, a Replica that misses a quorum receipt timeout is immediately consider
 This immediate degradation is intentionally more aggressive than heartbeat-based degradation. When the heartbeat window (`replication.heartbeat_interval` × `replication.degradation_count`) is longer than the quorum timeout, a slow Replica can be excluded from quorum immediately so the client's retry uses Path 1, then quickly return to `Healthy` on a subsequent Heartbeat or Receipt.
 
 For additional safety, a Primary will not count a Replica as healthy for quorum transactions until it has successfully receipted at least once. This protects against cases where a new Replica could have a bug or issue in its code preventing successful transactions from being committed to disk.
+
+## Replica Catch-Up
+
+During [Node Loading](loading-startup.md#health-from-loading-to-healthy), the Replica backfills from object storage so the Primary only needs to replay newer records. The Replica opens `Follow` with the last consecutive revision confirmed by object storage in the `netsy-resume-after` header, or zero if none was confirmed. On reconnect, it uses its last confirmed revision without repeating the backfill.
+
+When a `Follow` stream reconnects and the Primary has committed past the `committed_revision` the Replica last served, the Replica's local records in between are unconfirmed: some may be tentative records the Primary rolled back and then replaced at the same revision, for example after a quorum rollback. They are not deleted, because the Primary may have committed one of them on this Replica's Receipt, and deleting it would leave the write on fewer Nodes than quorum promised. Instead the Replica keeps serving reads at its last trusted `committed_revision`, which may be stale, until the Primary confirms or replaces those records during replay.
+
+The Primary replays committed records in revision order, starting with the revision after the Replica's last confirmed one. Live updates for that Replica wait in a queue until the Primary sends `Initial` to mark the end of replay. Every replayed record is committed, so the Replica confirms each one as it arrives. If the queue fills or the Replica receives a revision out of sequence, the stream ends and the Replica reconnects from its last confirmed revision, so an evicted replay resumes where it stopped instead of starting over.
+
+During replay, the Primary sends records from SQLite, so the Replica need not wait for a Chunk to be uploaded or restart if its Chunk files have been cleaned up. The Replica inserts missing records and overwrites unconfirmed records with the Primary's copy. It sends Receipts only for live records, so replay alone does not make it eligible for quorum.
+
+If compaction removed a watch event, the Replica closes existing watch streams rather than skipping it.
+
+During a rolling upgrade, an updated Replica needs a Primary that echoes the replay header. An older Replica omits the header and receives live updates without replay.
+
+A Healthy Replica that has a remote Primary but has not been caught up on a `Follow` stream for 3 consecutive Heartbeat cadences self-degrades, for example when its stream keeps failing or the Primary is behind it. A self-degraded Replica returns to `Healthy` once every Heartbeat in a cadence succeeds, it has an active `Follow` stream, and it holds every record up to the `committed_revision` with none left unconfirmed.

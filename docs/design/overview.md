@@ -21,7 +21,7 @@ description: "Overview of Netsy terminology, requirements, leader election, and 
 - __Receipt__: a message sent by a Replica to the Primary confirming that a Record has been durably committed to the Replica's local SQLite database. Every Receipt embeds a Heartbeat.
 - __Revision__: a monotonically increasing integer assigned by the Primary to each Record. Every write operation (create, update, delete) produces a new Record at the next revision number.
 - __Committed Revision__: the highest Revision that has been confirmed committed by the Primary (quorum met or written to object storage).
-- __Initial__: a logical message sent by the Primary to a Replica when a `Follow` stream is first established, carrying the current Committed and Compaction Revision.
+- __Initial__: a logical message sent by the Primary to a Replica when a `Follow` stream is first established, after any replay and before live updates, carrying the current Committed and Compaction Revision.
 - __Commit__: a logical message sent by the Primary to Replicas on the replication stream, advancing the Committed Revision and allowing Replicas to serve Records up to that Revision to Clients and Watches.
 - __Compact__: a logical message sent by the Primary to Replicas on the replication stream, confirming the current Compaction Revision for watch-admission gating and per-Node compaction execution.
 - __Watch__: a long-lived subscription to key/key-range changes that streams ordered updates (puts/deletes) in real time as they are committed (at or below the `committed_revision`).
@@ -50,7 +50,9 @@ Each __Node__ has three state fields which can be read via the __Peer__ API:
 
     - `Healthy` when it has completed `Loading` and is not `Degraded`.
 
-    - `Degraded` when it has failed to send any Receipt or Heartbeat after 1 immediate retry (self-degraded), when the Elector or Primary has detected 2 consecutive missed Heartbeats from the Node (Elector-degraded), or when a Replica receives a `committed_revision` from the Primary that is higher than its own latest revision and has not caught up within 2 seconds.
+    - `Degraded` when it has failed to send any Receipt or Heartbeat after 1 immediate retry (self-degraded), when the Elector or Primary has detected 2 consecutive missed Heartbeats from the Node (Elector-degraded), or when a Replica has not been caught up on a `Follow` stream to the remote Primary for 3 consecutive Heartbeat cadences (self-degraded).
+
+      A self-degraded Replica returns to `Healthy` once every Heartbeat in a cadence succeeds, it has an active `Follow` stream, and it holds and has confirmed every record up to the `committed_revision`.
 
     A Node should be considered "unhealthy" if it has been in the `Loading` or `Degraded` state after a timeout.
 

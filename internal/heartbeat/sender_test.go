@@ -227,3 +227,109 @@ func TestDegradeSelfSkipsCallbackForReplica(t *testing.T) {
 		t.Fatal("expected primary self-degrade callback NOT to be invoked for replica")
 	}
 }
+
+// TestRecoverIfCaughtUp verifies that a self-degraded Replica returns to
+// Healthy only when recovery is enabled, it is caught up, and it is not the
+// Primary.
+func TestRecoverIfCaughtUp(t *testing.T) {
+	tests := []struct {
+		name       string
+		enable     bool
+		caughtUp   bool
+		primary    bool
+		wantHealth nodestate.HealthState
+	}{
+		{name: "caught up replica recovers", enable: true, caughtUp: true, wantHealth: nodestate.HealthHealthy},
+		{name: "replica still missing records", enable: true, caughtUp: false, wantHealth: nodestate.HealthDegraded},
+		{name: "recovery not enabled during loading", enable: false, caughtUp: true, wantHealth: nodestate.HealthDegraded},
+		{name: "primary does not recover", enable: true, caughtUp: true, primary: true, wantHealth: nodestate.HealthDegraded},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			state := nodestate.New(slog.Default())
+			if err := state.SetHealth(nodestate.HealthHealthy); err != nil {
+				t.Fatal(err)
+			}
+			if tt.primary {
+				if err := state.SetPrimary(nodestate.PrimaryStarting); err != nil {
+					t.Fatal(err)
+				}
+			}
+			state.SetClusterState(nodestate.ClusterState{Primary: nodestate.NodeInfo{NodeID: "other-node"}})
+			s := newTestSender("test-node", state)
+			s.degradeSelf("primary heartbeat failed after retry", nil)
+			if tt.enable {
+				s.EnableRecovery(func() bool { return tt.caughtUp })
+			}
+
+			s.recoverIfCaughtUp(context.Background(), true)
+
+			if got := state.Health(); got != tt.wantHealth {
+				t.Fatalf("Health() = %s, want %s", got, tt.wantHealth)
+			}
+		})
+	}
+}
+
+// TestSendHeartbeatsSkipsRecoveryWhenElectorUnreachable verifies that a
+// caught-up Replica stays Degraded when its Elector heartbeat cannot be
+// delivered, so a Replica partitioned from the Elector never recovers.
+func TestSendHeartbeatsSkipsRecoveryWhenElectorUnreachable(t *testing.T) {
+	state := nodestate.New(slog.Default())
+	if err := state.SetHealth(nodestate.HealthHealthy); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestSender("test-node", state)
+	s.degradeSelf("elector heartbeat failed after retry", nil)
+	s.EnableRecovery(func() bool { return true })
+
+	// The Elector is also the Primary, so the Primary heartbeat is covered
+	// and only the Elector being unreachable can block recovery.
+	state.SetClusterState(nodestate.ClusterState{
+		Elector: nodestate.NodeInfo{NodeID: "other-node"},
+		Primary: nodestate.NodeInfo{NodeID: "other-node"},
+	})
+
+	s.sendHeartbeats(context.Background())
+
+	if got := state.Health(); got != nodestate.HealthDegraded {
+		t.Fatalf("Health() = %s, want %s", got, nodestate.HealthDegraded)
+	}
+}
+
+// TestApplyFollowHealthDegradesLaggingReplica verifies that a Healthy Replica
+// degrades only after followLagCadences behind a remote Primary.
+func TestApplyFollowHealthDegradesLaggingReplica(t *testing.T) {
+	tests := []struct {
+		name       string
+		primary    string
+		wantHealth nodestate.HealthState
+	}{
+		{name: "behind remote primary", primary: "other-node", wantHealth: nodestate.HealthDegraded},
+		{name: "no primary to follow", primary: "", wantHealth: nodestate.HealthHealthy},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			state := nodestate.New(slog.Default())
+			if err := state.SetHealth(nodestate.HealthHealthy); err != nil {
+				t.Fatal(err)
+			}
+			state.SetClusterState(nodestate.ClusterState{Primary: nodestate.NodeInfo{NodeID: tt.primary}})
+			s := newTestSender("test-node", state)
+			s.EnableRecovery(func() bool { return false })
+
+			for range followLagCadences - 1 {
+				s.recoverIfCaughtUp(context.Background(), true)
+			}
+			if got := state.Health(); got != nodestate.HealthHealthy {
+				t.Fatalf("Health() = %s before the grace period ended, want %s", got, nodestate.HealthHealthy)
+			}
+			s.recoverIfCaughtUp(context.Background(), true)
+			if got := state.Health(); got != tt.wantHealth {
+				t.Fatalf("Health() = %s, want %s", got, tt.wantHealth)
+			}
+		})
+	}
+}

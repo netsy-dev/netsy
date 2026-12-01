@@ -17,10 +17,65 @@ import (
 	"github.com/netsy-dev/netsy/internal/datafile"
 	"github.com/netsy-dev/netsy/internal/datastore"
 	"github.com/netsy-dev/netsy/internal/localdb"
+	"github.com/netsy-dev/netsy/internal/nodestate"
 	"github.com/netsy-dev/netsy/internal/proto"
+	"github.com/netsy-dev/netsy/internal/replication"
 	"github.com/netsy-dev/netsy/internal/storage"
+	"github.com/netsy-dev/netsy/internal/watch"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
+
+// primaryLossFollower clears the Primary after bootstrap selects Follow.
+type primaryLossFollower struct {
+	*replication.Follower
+	state          *nodestate.State
+	resumeRevision int64
+}
+
+// RequireInitialSync removes the remote Primary before the first connection attempt.
+func (f *primaryLossFollower) RequireInitialSync() {
+	f.resumeRevision = f.state.Committed()
+	f.Follower.RequireInitialSync()
+	f.state.SetClusterPrimary(nodestate.NodeInfo{})
+}
+
+// TestBackfillLosesPrimaryBeforeInitial verifies bootstrap restores the durable prefix instead.
+func TestBackfillLosesPrimaryBeforeInitial(t *testing.T) {
+	db := openTestDB(t)
+	store := storage.NewMemoryStore()
+	key, data, err := datastore.MarshalChunk(testRecord(1), "remote")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Put(t.Context(), key, data); err != nil {
+		t.Fatal(err)
+	}
+	// A local row above the durable prefix must not move the resume point.
+	if _, err := db.ReplicateRecord(testRecord(2)); err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.Default()
+	state := nodestate.New(logger)
+	state.SetClusterPrimary(nodestate.NodeInfo{NodeID: "remote"})
+	f := &primaryLossFollower{Follower: replication.NewFollower(logger, "local", state, nil, db, nil, nil, nil, nil, nil), state: state}
+	t.Cleanup(f.Stop)
+	watches := watch.NewManager(logger, db)
+	if err := backfill(t.Context(), logger, "local", state, f, watches, db, store, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if f.resumeRevision != 1 {
+		t.Fatalf("Follow resume revision = %d, want durable revision 1", f.resumeRevision)
+	}
+	if got := state.Committed(); got != 1 {
+		t.Fatalf("committed = %d, want durable revision 1", got)
+	}
+	if got := watches.DeliveredRevision(); got != 1 {
+		t.Fatalf("watch progress = %d, want durable revision 1", got)
+	}
+	if got, err := db.FindRecordByRev(1); err != nil || !bytes.Equal(got.GetValue(), testRecord(1).Value) {
+		t.Fatalf("restored revision 1 = %v, %v", got, err)
+	}
+}
 
 // TestBackfillChunksOnly verifies that backfillChunksFromRevision correctly
 // imports chunk files into an empty local SQLite database when no snapshot
@@ -47,15 +102,8 @@ func TestBackfillChunksOnly(t *testing.T) {
 		}
 	}
 
-	if err := backfillChunksFromRevision(
-		context.Background(),
-		slog.Default(),
-		db,
-		0,
-		store,
-		nil,
-	); err != nil {
-		t.Fatalf("backfillChunksFromRevision() error = %v", err)
+	if confirmed, err := restoreDurable(t.Context(), slog.Default(), db, store, nil, nil); confirmed != 3 || err != nil {
+		t.Fatalf("restoreDurable = %d, %v", confirmed, err)
 	}
 
 	latestRevision, err := db.LatestRevision()
@@ -113,36 +161,17 @@ func TestBackfillFromSnapshotAndChunks(t *testing.T) {
 		}
 	}
 
-	// Step 1: Import the snapshot (covers revisions 1-5).
-	if err := importLatestSnapshot(
-		context.Background(),
-		slog.Default(),
-		db,
-		snapshotInfo,
-		store,
-		nil,
-	); err != nil {
-		t.Fatalf("importLatestSnapshot() error = %v", err)
+	// Revision 5 exists locally, but its value must come from the snapshot.
+	stale := testRecord(5)
+	stale.Value = []byte("rolled-back")
+	if _, err := db.ReplicateRecord(stale); err != nil {
+		t.Fatal(err)
 	}
-
-	latestAfterSnapshot, err := db.LatestRevision()
-	if err != nil {
-		t.Fatalf("LatestRevision() after snapshot error = %v", err)
+	if confirmed, err := restoreDurable(t.Context(), slog.Default(), db, store, snapshotInfo, nil); confirmed != 8 || err != nil {
+		t.Fatalf("restoreDurable = %d, %v", confirmed, err)
 	}
-	if latestAfterSnapshot != 5 {
-		t.Fatalf("LatestRevision() after snapshot = %d, want 5", latestAfterSnapshot)
-	}
-
-	// Step 2: Backfill chunks above the snapshot revision (6-8).
-	if err := backfillChunksFromRevision(
-		context.Background(),
-		slog.Default(),
-		db,
-		5,
-		store,
-		nil,
-	); err != nil {
-		t.Fatalf("backfillChunksFromRevision() error = %v", err)
+	if got, err := db.FindRecordByRev(5); err != nil || !bytes.Equal(got.Value, snapshotRecords[4].Value) {
+		t.Fatalf("snapshot did not replace tentative record: %v, %v", got, err)
 	}
 
 	// Verify all 8 records imported.

@@ -66,6 +66,11 @@ type Server struct {
 
 	lastWritePath string
 
+	// syncRevision records the revision of a failed quorum write. A write that
+	// reuses this revision must use synchronous object storage, even if quorum
+	// has recovered. Only accessed under leaderTxnGate.
+	syncRevision int64
+
 	// leaderTxnGate serializes admission to the Primary write path.
 	// It is a channel, rather than a mutex, so requests can stop waiting when
 	// their client context is canceled.

@@ -5,15 +5,172 @@
 package primary
 
 import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"io"
 	"log/slog"
+	"net/url"
 	"testing"
+	"time"
 
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/peer"
+
+	"github.com/netsy-dev/netsy/internal/nodestate"
 	"github.com/netsy-dev/netsy/internal/proto"
 )
+
+// replayStream lets the test pause replay while the Primary queues live updates.
+type replayStream struct {
+	proto.Primary_FollowServer
+	ctx     context.Context
+	header  metadata.MD
+	out     chan *proto.PrimaryMessage
+	started chan struct{}
+}
+
+// Context returns the peer context for the test stream.
+func (f *replayStream) Context() context.Context { return f.ctx }
+
+// SetHeader records the Primary's replay acknowledgment.
+func (f *replayStream) SetHeader(md metadata.MD) error {
+	f.header = md
+	return nil
+}
+
+// Send blocks until the test reads the message or cancels the stream.
+func (f *replayStream) Send(m *proto.PrimaryMessage) error {
+	if f.started != nil {
+		close(f.started)
+		f.started = nil
+	}
+	select {
+	case f.out <- m:
+		return nil
+	case <-f.ctx.Done():
+		return f.ctx.Err()
+	}
+}
+
+// Recv waits for cancellation because this Replica sends no receipts.
+func (f *replayStream) Recv() (*proto.ReplicaMessage, error) {
+	<-f.ctx.Done()
+	return nil, io.EOF
+}
+
+// newFollowReplayTest sets up a replica resuming at revision 1 on an active Primary.
+func newFollowReplayTest(t *testing.T) (*Server, *replayStream, context.CancelFunc) {
+	t.Helper()
+	s := newTestServerForFollow()
+	s.state = nodestate.New(s.logger)
+	s.db = openPrimaryTestDB(t)
+	s.leaderTxnGate = make(chan struct{}, 1)
+	for _, role := range []nodestate.PrimaryState{nodestate.PrimaryStarting, nodestate.PrimaryActive} {
+		if err := s.state.SetPrimary(role); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for rev := int64(1); rev <= 3; rev++ {
+		insertPrimaryReplicatedRecord(t, s.db, testReplicatedRecord(rev, nil))
+	}
+	s.state.SetCommitted(3)
+	cert := &x509.Certificate{URIs: []*url.URL{{Scheme: "netsy", Host: "cluster", Path: "/peer/replica"}}}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	t.Cleanup(cancel)
+	ctx = metadata.NewIncomingContext(ctx, metadata.Pairs("netsy-resume-after", "1"))
+	f := &replayStream{ctx: peer.NewContext(ctx, &peer.Peer{AuthInfo: credentials.TLSInfo{State: tls.ConnectionState{PeerCertificates: []*x509.Certificate{cert}}}}), out: make(chan *proto.PrimaryMessage)}
+	return s, f, cancel
+}
+
+// TestFollowReplayEviction checks that eviction ends the RPC without a peer read or cancellation.
+func TestFollowReplayEviction(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		evict func(*Server)
+	}{
+		{"overflow", func(s *Server) {
+			for i := 0; i <= streamBufferSize; i++ {
+				s.BroadcastCommit(int64(i))
+			}
+		}},
+		{"replacement", func(s *Server) { s.addFollowStream("replica") }},
+		{"reset", (*Server).resetFollowStreams},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, _ := newFollowReplayTest(t)
+			started := make(chan struct{})
+			f.started = started
+			done := make(chan error, 1)
+			go func() { done <- s.Follow(f) }()
+			select {
+			case <-started:
+			case <-f.ctx.Done():
+				t.Fatal("replay never started")
+			}
+			tc.evict(s)
+			select {
+			case err := <-done:
+				if err != nil || f.ctx.Err() != nil {
+					t.Fatalf("eviction returned %v with stream context %v", err, f.ctx.Err())
+				}
+			case <-f.ctx.Done():
+				t.Fatal("eviction did not end stalled replay")
+			}
+		})
+	}
+}
+
+// TestFollowReplayThenLive checks that writes made during replay arrive after Initial.
+func TestFollowReplayThenLive(t *testing.T) {
+	s, f, cancel := newFollowReplayTest(t)
+	ctx := f.Context()
+	done := make(chan error, 1)
+	go func() { done <- s.Follow(f) }()
+	recv := func() *proto.PrimaryMessage {
+		t.Helper()
+		select {
+		case m := <-f.out:
+			return m
+		case err := <-done:
+			t.Fatalf("stream ended: %v", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		return nil
+	}
+	if rev := recv().GetRecord().GetRevision(); rev != 2 {
+		t.Fatalf("first replay revision = %d", rev)
+	}
+	if ack := f.header.Get("netsy-resume-after"); len(ack) != 1 || ack[0] != "1" {
+		t.Fatalf("replay acknowledgment = %v", ack)
+	}
+	// The stream cannot finish sending replay until the test reads again.
+	s.BroadcastRecord(testReplicatedRecord(4, nil))
+	s.BroadcastCommit(4)
+	if rev := recv().GetRecord().GetRevision(); rev != 3 {
+		t.Fatalf("second replay revision = %d", rev)
+	}
+	if rev := recv().GetInitial().GetCommittedRevision(); rev != 3 {
+		t.Fatalf("cutover revision = %d", rev)
+	}
+	if rev := recv().GetRecord().GetRevision(); rev != 4 {
+		t.Fatalf("live record = %d", rev)
+	}
+	if rev := recv().GetCommit(); rev != 4 {
+		t.Fatalf("live commit = %d", rev)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
 
 func newTestServerForFollow() *Server {
 	return &Server{
 		logger:        slog.Default(),
+		replicas:      NewReplicas(),
 		followStreams: make(map[string]*followSession),
 	}
 }
@@ -161,10 +318,9 @@ func TestFollowStreamBroadcastDropsOnFullBuffer(t *testing.T) {
 		}
 	}
 
-	// The dropped message (999) should not be in the channel.
-	select {
-	case <-session.sendCh:
-		t.Fatal("expected no more messages after buffer was full")
-	default:
+	// No later commit can cross the missing message on this session.
+	s.BroadcastCommit(1000)
+	if _, ok := <-session.sendCh; ok {
+		t.Fatal("expected the slow stream to end")
 	}
 }

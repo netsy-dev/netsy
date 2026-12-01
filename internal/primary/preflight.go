@@ -109,48 +109,34 @@ func (s *Server) runPreflightPass(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("get latest snapshot during primary preflight: %w", err)
 	}
-	if latestSnapshotInfo != nil && latestSnapshotInfo.Found && latestSnapshotInfo.Revision > latestLocalRevision {
-		return fmt.Errorf("local revision %d is behind latest durable snapshot revision %d", latestLocalRevision, latestSnapshotInfo.Revision)
-	}
-
-	chunks, err := datastore.ListChunks(ctx, s.storageClient, 0)
-	if err != nil {
-		return fmt.Errorf("list chunks during primary preflight: %w", err)
-	}
-
 	durableRevision := int64(0)
-	if latestSnapshotInfo != nil && latestSnapshotInfo.Found {
-		durableRevision = latestSnapshotInfo.Revision
-	}
-
-	for _, chunk := range chunks {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-		}
-
+	trusted := s.state.Committed()
+	err = datastore.ReplayDurable(ctx, s.logger, s.storageClient, latestSnapshotInfo, s.storageMetrics, func(record *pb.Record) error {
 		if s.state.Primary() != nodestate.PrimaryStarting {
 			return errPreflightStopped
 		}
-
-		if chunk.Revision > durableRevision {
-			durableRevision = chunk.Revision
+		// A later synchronous write can land before an earlier buffered batch.
+		for rev := durableRevision + 1; rev < record.Revision; rev++ {
+			local, err := s.db.FindRecordByRev(rev)
+			if err != nil {
+				return err
+			}
+			if err := s.writeRecordIfMissing(ctx, local); err != nil {
+				return err
+			}
 		}
-		if chunk.Revision <= latestLocalRevision {
-			continue
+		durableRevision = max(durableRevision, record.Revision)
+		if record.Revision > trusted {
+			_, err := s.db.ReplicateTentativeRecord(record, trusted)
+			return err
 		}
-		if err := datastore.DownloadAndImportFile(
-			ctx,
-			s.logger,
-			s.db,
-			s.storageClient,
-			chunk.Key,
-			pb.FileKind_KIND_CHUNK,
-			s.storageMetrics,
-		); err != nil {
-			return fmt.Errorf("import chunk %s during primary preflight: %w", chunk.Key, err)
-		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("reconcile durable records: %w", err)
+	}
+	if err := s.db.VerifyIntegrity(); err != nil {
+		return fmt.Errorf("verify preflight records: %w", err)
 	}
 
 	if s.metrics != nil {
@@ -221,6 +207,9 @@ func (s *Server) runPreflightPass(ctx context.Context) error {
 	s.chunkBuffer.noteWritten(latestRevision)
 
 	s.state.SetCommitted(latestRevision)
+	if s.watchManager != nil {
+		s.watchManager.DeliverCommitted(latestRevision)
+	}
 	s.nextRevisionID.Store(latestRevision + 1)
 	s.BroadcastCommit(latestRevision)
 

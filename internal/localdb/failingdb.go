@@ -5,6 +5,7 @@
 package localdb
 
 import (
+	"context"
 	"database/sql"
 	"sync"
 
@@ -77,6 +78,11 @@ func (f *FailingDB) FindRecordsForRangeStream(whereQuery string, whereArgs []any
 
 func (f *FailingDB) FindRecordByRev(revision int64) (*proto.Record, error) {
 	return f.inner.FindRecordByRev(revision)
+}
+
+// FindRecordsByRevisionRange delegates the range query to the underlying database.
+func (f *FailingDB) FindRecordsByRevisionRange(ctx context.Context, startExclusive, endInclusive int64) (*ReplayRows, error) {
+	return f.inner.FindRecordsByRevisionRange(ctx, startExclusive, endInclusive)
 }
 
 func (f *FailingDB) FindAllRecordsForSnapshot(upToRevision int64) ([]*proto.Record, error) {

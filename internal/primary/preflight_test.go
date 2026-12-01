@@ -45,6 +45,9 @@ func TestRunPreflightPassImportsDurableChunks(t *testing.T) {
 	}
 
 	record2 := testReplicatedRecord(2, nil)
+	stale := testReplicatedRecord(2, nil)
+	stale.Value = []byte("rollback")
+	insertPrimaryReplicatedRecord(t, db, stale)
 	key2, data2 := encodePrimaryTestChunk(t, cfg.NodeID, record2)
 	if err := store.Put(context.Background(), key2, data2); err != nil {
 		t.Fatalf("store.Put(%s) error = %v", key2, err)
@@ -60,6 +63,9 @@ func TestRunPreflightPassImportsDurableChunks(t *testing.T) {
 	}
 	if latestRevision != 2 {
 		t.Fatalf("LatestRevision() = %d, want 2", latestRevision)
+	}
+	if got, err := db.FindRecordByRev(2); err != nil || !bytes.Equal(got.Value, record2.Value) {
+		t.Fatalf("promoted stale row: %v, %v", got, err)
 	}
 	if state.Committed() != 2 {
 		t.Fatalf("Committed() = %d, want 2", state.Committed())

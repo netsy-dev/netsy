@@ -147,3 +147,27 @@ func TestReplicateTentativeRecordCommittedIdempotent(t *testing.T) {
 		t.Fatalf("revision = %d, want 3", inserted.GetRevision())
 	}
 }
+
+// TestReplicateTentativeRecordKeepsCompaction verifies that replaying an
+// uncompacted durable copy over a compacted row does not restore its value.
+func TestReplicateTentativeRecordKeepsCompaction(t *testing.T) {
+	db := openTestDB(t)
+	first := &proto.Record{Revision: 1, Key: []byte("key"), Created: true, Version: 1, CreateRevision: 1, LeaderId: "leader-1", Value: []byte("v1")}
+	insertReplicated(t, db, first)
+	insertReplicated(t, db, &proto.Record{Revision: 2, Key: []byte("key"), Version: 2, CreateRevision: 1, PrevRevision: 1, LeaderId: "leader-1", Value: []byte("v2")})
+	if _, err := db.ExecuteCompaction(2); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := db.ReplicateTentativeRecord(first, 0); err != nil {
+		t.Fatalf("ReplicateTentativeRecord() error = %v", err)
+	}
+
+	got, err := db.FindRecordByRev(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Value != nil || got.CompactedAt == nil {
+		t.Fatalf("revision 1 = value %q, compacted_at %v; want it to stay compacted", got.Value, got.CompactedAt)
+	}
+}

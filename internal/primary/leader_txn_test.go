@@ -6,14 +6,17 @@ package primary
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/netsy-dev/netsy/internal/config"
+	"github.com/netsy-dev/netsy/internal/datastore"
 	"github.com/netsy-dev/netsy/internal/localdb"
 	"github.com/netsy-dev/netsy/internal/nodestate"
 	"github.com/netsy-dev/netsy/internal/proto"
@@ -1436,6 +1439,234 @@ func TestLeaderTxnObjectStorageWriteIgnoresClientCancellation(t *testing.T) {
 	}
 	if state.Primary() != nodestate.PrimaryActive {
 		t.Fatalf("Primary state = %s, want Active", state.Primary())
+	}
+}
+
+// TestLeaderTxnSyncWriteFlushesBufferedRecords verifies that a synchronous
+// write uploads records still buffered from earlier quorum writes in the same
+// chunk as its own record, so they reach object storage with one upload
+// instead of after the age threshold.
+func TestLeaderTxnSyncWriteFlushesBufferedRecords(t *testing.T) {
+	state := nodestate.New(slog.Default())
+	if err := state.SetPrimary(nodestate.PrimaryStarting); err != nil {
+		t.Fatalf("SetPrimary(Starting) error = %v", err)
+	}
+	if err := state.SetPrimary(nodestate.PrimaryActive); err != nil {
+		t.Fatalf("SetPrimary(Active) error = %v", err)
+	}
+
+	store := storage.NewMemoryStore()
+	cfg := &config.Config{
+		NodeConfig: config.NodeConfig{
+			NodeID:  "node-a",
+			DataDir: t.TempDir(),
+		},
+		ClusterConfig: config.ClusterConfig{
+			Replication: config.ReplicationConfig{
+				Quorum:      intPtr(-1),
+				ChunkBuffer: config.ChunkBufferConfig{},
+			},
+		},
+	}
+	db := openPrimaryTestDB(t)
+	srv := &Server{
+		logger:               slog.Default(),
+		config:               cfg,
+		db:                   db,
+		storageClient:        store,
+		state:                state,
+		replicas:             NewReplicas(),
+		followStreams:        make(map[string]*followSession),
+		leaderTxnGate:        make(chan struct{}, 1),
+		quorumReceiptTimeout: time.Second,
+	}
+	srv.chunkBuffer = newChunkBuffer(slog.Default(), state, store, cfg.NodeID, 0, time.Hour, nil)
+
+	// Revision 1 was committed by quorum and is still only in the buffer.
+	buffered := testReplicatedRecord(1, nil)
+	if _, err := db.ReplicateTentativeRecord(buffered, 0); err != nil {
+		t.Fatalf("ReplicateTentativeRecord() error = %v", err)
+	}
+	if err := srv.chunkBuffer.bufferRecord(context.Background(), buffered); err != nil {
+		t.Fatalf("bufferRecord() error = %v", err)
+	}
+	if err := srv.initializeRevisionCounter(); err != nil {
+		t.Fatalf("initializeRevisionCounter() error = %v", err)
+	}
+
+	// No Healthy Replicas, so this write falls back to a synchronous write.
+	if _, _, err := srv.LeaderTxn(context.Background(), createTxnRequest("key-2", "value-2", 0)); err != nil {
+		t.Fatalf("LeaderTxn() error = %v", err)
+	}
+
+	data, _, err := store.Get(context.Background(), datastore.ChunkKey(2))
+	if err != nil {
+		t.Fatalf("Get(chunk 2) error = %v", err)
+	}
+	records := decodeChunkRecords(t, data)
+	if len(records) != 2 || records[0].GetRevision() != 1 || records[1].GetRevision() != 2 {
+		t.Fatalf("chunk 2 holds %d records, want revisions [1 2]", len(records))
+	}
+	if got := len(srv.chunkBuffer.records); got != 0 {
+		t.Fatalf("buffered records after sync write = %d, want 0", got)
+	}
+}
+
+// TestLeaderTxnSyncWriteFailureKeepsBufferedRecords verifies that when the
+// combined chunk upload fails, the buffered quorum records stay buffered for a
+// later flush instead of being dropped.
+func TestLeaderTxnSyncWriteFailureKeepsBufferedRecords(t *testing.T) {
+	state := nodestate.New(slog.Default())
+	if err := state.SetPrimary(nodestate.PrimaryStarting); err != nil {
+		t.Fatalf("SetPrimary(Starting) error = %v", err)
+	}
+	if err := state.SetPrimary(nodestate.PrimaryActive); err != nil {
+		t.Fatalf("SetPrimary(Active) error = %v", err)
+	}
+
+	store := &failingPutStore{MemoryStore: storage.NewMemoryStore(), err: errors.New("upload failed")}
+	cfg := &config.Config{
+		NodeConfig: config.NodeConfig{
+			NodeID:  "node-a",
+			DataDir: t.TempDir(),
+		},
+		ClusterConfig: config.ClusterConfig{
+			Replication: config.ReplicationConfig{
+				Quorum:      intPtr(-1),
+				ChunkBuffer: config.ChunkBufferConfig{},
+			},
+		},
+	}
+	db := openPrimaryTestDB(t)
+	srv := &Server{
+		logger:               slog.Default(),
+		config:               cfg,
+		db:                   db,
+		storageClient:        store,
+		state:                state,
+		replicas:             NewReplicas(),
+		followStreams:        make(map[string]*followSession),
+		leaderTxnGate:        make(chan struct{}, 1),
+		quorumReceiptTimeout: time.Second,
+	}
+	srv.chunkBuffer = newChunkBuffer(slog.Default(), state, store, cfg.NodeID, 0, time.Hour, nil)
+
+	buffered := testReplicatedRecord(1, nil)
+	if _, err := db.ReplicateTentativeRecord(buffered, 0); err != nil {
+		t.Fatalf("ReplicateTentativeRecord() error = %v", err)
+	}
+	if err := srv.chunkBuffer.bufferRecord(context.Background(), buffered); err != nil {
+		t.Fatalf("bufferRecord() error = %v", err)
+	}
+	if err := srv.initializeRevisionCounter(); err != nil {
+		t.Fatalf("initializeRevisionCounter() error = %v", err)
+	}
+
+	if _, _, err := srv.LeaderTxn(context.Background(), createTxnRequest("key-2", "value-2", 0)); err == nil {
+		t.Fatal("LeaderTxn() error = nil, want upload failure")
+	}
+
+	srv.chunkBuffer.mu.Lock()
+	defer srv.chunkBuffer.mu.Unlock()
+	if len(srv.chunkBuffer.records) != 1 || srv.chunkBuffer.records[0].GetRevision() != 1 {
+		t.Fatalf("buffered records after failed sync write = %d, want revision 1 still buffered", len(srv.chunkBuffer.records))
+	}
+	if srv.chunkBuffer.flushing {
+		t.Fatal("chunk buffer still marked flushing after failed sync write")
+	}
+}
+
+// storedThenFailedStore reports its first successful write as failed, like
+// an upload that reached object storage but whose response was lost. The
+// next transientFailures writes then fail without storing anything.
+type storedThenFailedStore struct {
+	*storage.MemoryStore
+	failed            atomic.Bool
+	transientFailures atomic.Int32
+}
+
+// PutIfMatch stores the object and fails the first write that succeeded,
+// then fails the configured number of later writes.
+func (s *storedThenFailedStore) PutIfMatch(ctx context.Context, key string, data []byte, etag string) error {
+	if s.failed.Load() && s.transientFailures.Add(-1) >= 0 {
+		return errors.New("transient upload failure")
+	}
+	err := s.MemoryStore.PutIfMatch(ctx, key, data, etag)
+	if err == nil && !s.failed.Swap(true) {
+		return errors.New("response lost after upload")
+	}
+	return err
+}
+
+// TestSyncWriteAcceptsChunkAlreadyStored verifies that a synchronous upload
+// reported as failed but actually stored is recognised: by the immediate
+// retry, so the write commits, or, when that retry also fails, by recovery,
+// so the Primary resigns instead of retrying forever.
+func TestSyncWriteAcceptsChunkAlreadyStored(t *testing.T) {
+	tests := []struct {
+		name              string
+		transientFailures int32
+		wantPrimary       nodestate.PrimaryState
+	}{
+		{name: "immediate retry", transientFailures: 0, wantPrimary: nodestate.PrimaryActive},
+		{name: "recovery", transientFailures: 1, wantPrimary: nodestate.PrimaryReplica},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			state := nodestate.New(slog.Default())
+			if err := state.SetPrimary(nodestate.PrimaryStarting); err != nil {
+				t.Fatalf("SetPrimary(Starting) error = %v", err)
+			}
+			if err := state.SetPrimary(nodestate.PrimaryActive); err != nil {
+				t.Fatalf("SetPrimary(Active) error = %v", err)
+			}
+
+			store := &storedThenFailedStore{MemoryStore: storage.NewMemoryStore()}
+			store.transientFailures.Store(tt.transientFailures)
+			cfg := &config.Config{
+				NodeConfig: config.NodeConfig{NodeID: "node-a", DataDir: t.TempDir()},
+				ClusterConfig: config.ClusterConfig{
+					Replication: config.ReplicationConfig{Quorum: intPtr(0)},
+				},
+			}
+			srv := &Server{
+				logger:               slog.Default(),
+				config:               cfg,
+				db:                   openPrimaryTestDB(t),
+				storageClient:        store,
+				state:                state,
+				replicas:             NewReplicas(),
+				followStreams:        make(map[string]*followSession),
+				leaderTxnGate:        make(chan struct{}, 1),
+				quorumReceiptTimeout: time.Second,
+			}
+			srv.chunkBuffer = newChunkBuffer(slog.Default(), state, store, cfg.NodeID, 0, 0, nil)
+			if err := srv.initializeRevisionCounter(); err != nil {
+				t.Fatalf("initializeRevisionCounter() error = %v", err)
+			}
+
+			record, _, err := srv.LeaderTxn(context.Background(), createTxnRequest("key-1", "value-1", 0))
+			if tt.wantPrimary == nodestate.PrimaryActive {
+				if err != nil {
+					t.Fatalf("LeaderTxn() error = %v, want the retry to find the stored chunk", err)
+				}
+				if state.Primary() != nodestate.PrimaryActive || state.Committed() != record.Revision {
+					t.Fatalf("Primary = %s, Committed = %d; want Active, %d", state.Primary(), state.Committed(), record.Revision)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("LeaderTxn() error = nil, want the reported upload failure")
+			}
+			deadline := time.Now().Add(3 * time.Second)
+			for state.Primary() != tt.wantPrimary {
+				if time.Now().After(deadline) {
+					t.Fatalf("Primary state = %s, want %s after recovery finds the stored chunk", state.Primary(), tt.wantPrimary)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		})
 	}
 }
 

@@ -6,6 +6,7 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -21,12 +22,10 @@ import (
 	"github.com/netsy-dev/netsy/internal/nodestate"
 	"github.com/netsy-dev/netsy/internal/peerclient"
 	"github.com/netsy-dev/netsy/internal/proto"
+	"github.com/netsy-dev/netsy/internal/replication"
 	"github.com/netsy-dev/netsy/internal/storage"
+	"github.com/netsy-dev/netsy/internal/watch"
 )
-
-// maxIntegrityAttempts caps bootstrap replay retries after an integrity
-// check failure. The second attempt starts from an empty local database.
-const maxIntegrityAttempts = 2
 
 // Result captures bootstrap metadata that later startup stages can reuse
 // without repeating discovery work.
@@ -56,6 +55,7 @@ func Run(
 	peers *peerclient.Manager,
 	election *elector.Runner,
 	follower Follower,
+	watches *watch.Manager,
 	metrics *Metrics,
 	storageMetrics *metrics.ObjectStorageMetrics,
 ) (*Result, error) {
@@ -173,60 +173,8 @@ func Run(
 	// backfill local db
 	backfillStart := time.Now()
 	logger.Info("loading_stage_started", "stage", "backfill")
-	for attempt := 1; attempt <= maxIntegrityAttempts; attempt++ {
-		if attempt > 1 {
-			logger.Info("loading_restarted", "reason", "integrity_check_failed", "attempt", attempt)
-			if metrics != nil {
-				metrics.LoadingRestarts.WithLabelValues("integrity_check_failed").Inc()
-				metrics.LocalDBRebuilds.WithLabelValues("integrity_check_failed").Inc()
-			}
-			logger.Info("local_db_rebuild_started", "reason", "integrity_check_failed", "attempt", attempt)
-			follower.Stop()
-			if err := db.Truncate(); err != nil {
-				return nil, fmt.Errorf("truncate local database: %w", err)
-			}
-			state.SetCommitted(0)
-			state.SetCompaction(0)
-			logger.Info("local_db_rebuild_completed", "reason", "integrity_check_failed", "attempt", attempt)
-		}
-
-		backfillFrom, err := prepareLocalState(ctx, logger, state, db, store, latestSnapshotInfo, storageMetrics)
-		if err != nil {
-			return nil, err
-		}
-
-		if needsFollowStream(state, cfg.NodeID) {
-			follower.RequireInitialSync()
-			if err := follower.Start(ctx); err != nil {
-				return nil, fmt.Errorf("establish follow stream: %w", err)
-			}
-			if err := seedCompactionFromPrimary(state, db); err != nil {
-				return nil, err
-			}
-		} else {
-			follower.Stop()
-		}
-
-		if err := backfillChunksFromRevision(ctx, logger, db, backfillFrom, store, storageMetrics); err != nil {
-			return nil, fmt.Errorf("backfill chunks: %w", err)
-		}
-
-		if err := db.VerifyIntegrity(); err != nil {
-			if attempt == maxIntegrityAttempts {
-				return nil, fmt.Errorf("verify integrity after backfill: %w", err)
-			}
-			continue
-		}
-
-		break
-	}
-
-	if !needsFollowStream(state, cfg.NodeID) {
-		latestRevision, err := db.LatestRevision()
-		if err != nil {
-			return nil, fmt.Errorf("get latest revision after bootstrap: %w", err)
-		}
-		state.SetCommitted(latestRevision)
+	if err := backfill(ctx, logger, cfg.NodeID, state, follower, watches, db, store, latestSnapshotInfo, storageMetrics); err != nil {
+		return nil, err
 	}
 
 	if metrics != nil {
@@ -239,50 +187,6 @@ func Run(
 	}
 
 	return &Result{LatestSnapshotInfo: latestSnapshotInfo}, nil
-}
-
-// prepareLocalState seeds durable compaction state, imports the latest
-// snapshot into an empty database when present, and returns the first revision
-// above the durable local baseline that still needs chunk backfill.
-func prepareLocalState(
-	ctx context.Context,
-	logger *slog.Logger,
-	state *nodestate.State,
-	db localdb.Database,
-	store storage.ObjectStorage,
-	latestSnapshotInfo *datastore.LatestSnapshotInfo,
-	storageMetrics *metrics.ObjectStorageMetrics,
-) (int64, error) {
-	if err := seedCompactionFromLocalDB(state, db); err != nil {
-		return 0, err
-	}
-
-	recordCount, err := db.RecordCount()
-	if err != nil {
-		return 0, fmt.Errorf("count local records: %w", err)
-	}
-
-	if recordCount > 0 {
-		latestRevision, err := db.LatestRevision()
-		if err != nil {
-			return 0, fmt.Errorf("get latest local revision: %w", err)
-		}
-		return latestRevision, nil
-	}
-
-	if err := importLatestSnapshot(ctx, logger, db, latestSnapshotInfo, store, storageMetrics); err != nil {
-		return 0, fmt.Errorf("import latest snapshot: %w", err)
-	}
-
-	if err := seedCompactionFromLocalDB(state, db); err != nil {
-		return 0, err
-	}
-
-	if latestSnapshotInfo != nil && latestSnapshotInfo.Found {
-		return latestSnapshotInfo.Revision, nil
-	}
-
-	return 0, nil
 }
 
 // seedCompactionFromLocalDB restores the persisted compaction revision, or
@@ -309,26 +213,25 @@ func seedCompactionFromLocalDB(state *nodestate.State, db localdb.Database) erro
 	return nil
 }
 
-// seedCompactionFromPrimary persists the compaction revision learned from the
-// Primary's Initial message when local bootstrap state did not already have
-// one recorded.
-func seedCompactionFromPrimary(state *nodestate.State, db localdb.Database) error {
-	current, err := db.LatestCompactionRevision()
+// backfill restores durable records before following the Primary for newer writes.
+func backfill(ctx context.Context, logger *slog.Logger, nodeID string, state *nodestate.State, follower Follower, watches *watch.Manager, db localdb.Database, store storage.ObjectStorage, snapshot *datastore.LatestSnapshotInfo, m *metrics.ObjectStorageMetrics) error {
+	confirmed, err := restoreDurable(ctx, logger, db, store, snapshot, m)
 	if err != nil {
-		return fmt.Errorf("read local compaction revision after follow initial: %w", err)
+		return fmt.Errorf("restore durable records: %w", err)
 	}
-	if current > 0 || state.Compaction() == 0 {
-		return nil
-	}
-	if err := db.PersistCompactionRevision(state.Compaction()); err != nil {
-		return err
-	}
-	return nil
-}
+	state.SetCommitted(confirmed)
+	watches.DeliverCommitted(confirmed)
 
-// needsFollowStream reports whether bootstrap should connect to a remote
-// Primary instead of relying on local object storage only.
-func needsFollowStream(state *nodestate.State, nodeID string) bool {
-	cs := state.ClusterState()
-	return cs.Primary.NodeID != "" && cs.Primary.NodeID != nodeID
+	if primary := state.ClusterState().Primary.NodeID; primary != "" && primary != nodeID {
+		follower.RequireInitialSync()
+		err := follower.Start(ctx)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, replication.ErrNoRemotePrimary) {
+			return fmt.Errorf("establish follow stream: %w", err)
+		}
+	}
+	follower.Stop()
+	return seedCompactionFromLocalDB(state, db)
 }

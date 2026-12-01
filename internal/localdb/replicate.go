@@ -6,7 +6,6 @@ package localdb
 
 import (
 	"bytes"
-	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -27,6 +26,11 @@ var ErrReplicateConflict = errors.New("replicate conflict")
 // allocate revisions, so callers must only use it with records from an
 // authoritative source.
 func (db *database) ReplicateRecord(record *proto.Record) (*proto.Record, error) {
+	return db.replicate(record, false)
+}
+
+// replicate stores a record at its original revision. Only tentative rows may be replaced.
+func (db *database) replicate(record *proto.Record, replace bool) (*proto.Record, error) {
 	// do not allow zero values for revision
 	if record.Revision == 0 {
 		return nil, fmt.Errorf("cannot insert record with revision=0")
@@ -66,7 +70,19 @@ func (db *database) ReplicateRecord(record *proto.Record) (*proto.Record, error)
 		`?12, ` + // compacted_at
 		`?13, ` + // leader_id
 		`?14 ` + // replicated_at
-		`) RETURNING *`
+		`)`
+	if replace {
+		// A compacted row stays compacted: chunks are never compacted, so
+		// replaying one must not restore a value that compaction removed.
+		query += ` ON CONFLICT(revision) DO UPDATE SET key=excluded.key, created=excluded.created, deleted=excluded.deleted,
+			create_revision=excluded.create_revision, prev_revision=excluded.prev_revision, version=excluded.version,
+			lease=excluded.lease, dek=excluded.dek,
+			value=CASE WHEN records.compacted_at IS NULL THEN excluded.value END,
+			created_at=excluded.created_at,
+			compacted_at=COALESCE(records.compacted_at, excluded.compacted_at),
+			leader_id=excluded.leader_id, replicated_at=excluded.replicated_at`
+	}
+	query += ` RETURNING *`
 
 	// insert record
 	var createdAtStr string
@@ -83,10 +99,7 @@ func (db *database) ReplicateRecord(record *proto.Record) (*proto.Record, error)
 	}
 
 	// insert record and get returned values
-	var returnedRecord proto.Record
-	var returnedCreatedAtStr string
-	var returnedCompactedAtStr, returnedReplicatedAtStr sql.NullString
-	err := db.conn.QueryRow(
+	returnedRecord, err := scanRecord(db.conn.QueryRow(
 		query,
 		record.Revision,       // 1
 		record.Key,            // 2
@@ -102,22 +115,7 @@ func (db *database) ReplicateRecord(record *proto.Record) (*proto.Record, error)
 		compactedAtStr,        // 12
 		record.LeaderId,       // 13
 		replicatedAtStr,       // 14
-	).Scan(
-		&returnedRecord.Revision,
-		&returnedRecord.Key,
-		&returnedRecord.Created,
-		&returnedRecord.Deleted,
-		&returnedRecord.CreateRevision,
-		&returnedRecord.PrevRevision,
-		&returnedRecord.Version,
-		&returnedRecord.Lease,
-		&returnedRecord.Dek,
-		&returnedRecord.Value,
-		&returnedCreatedAtStr,
-		&returnedCompactedAtStr,
-		&returnedRecord.LeaderId,
-		&returnedReplicatedAtStr,
-	)
+	))
 	if err != nil {
 		// Duplicate inserts are acceptable during replication/backfill if the
 		// existing row is semantically identical to the incoming record.
@@ -139,24 +137,7 @@ func (db *database) ReplicateRecord(record *proto.Record) (*proto.Record, error)
 		return nil, fmt.Errorf("unexpected error: insert ID (%d) does not match revision (%d)", returnedRecord.Revision, record.Revision)
 	}
 
-	// Convert string timestamps back to protobuf timestamps
-	if returnedCreatedAtStr != "" {
-		if t, err := time.Parse(time.RFC3339Nano, returnedCreatedAtStr); err == nil {
-			returnedRecord.CreatedAt = timestamppb.New(t)
-		}
-	}
-	if returnedCompactedAtStr.Valid && returnedCompactedAtStr.String != "" {
-		if t, err := time.Parse(time.RFC3339Nano, returnedCompactedAtStr.String); err == nil {
-			returnedRecord.CompactedAt = timestamppb.New(t)
-		}
-	}
-	if returnedReplicatedAtStr.Valid && returnedReplicatedAtStr.String != "" {
-		if t, err := time.Parse(time.RFC3339Nano, returnedReplicatedAtStr.String); err == nil {
-			returnedRecord.ReplicatedAt = timestamppb.New(t)
-		}
-	}
-
-	return &returnedRecord, nil
+	return returnedRecord, nil
 }
 
 // recordsEqualForReplication compares the replication-significant fields of
@@ -201,28 +182,5 @@ func sameTimestamp(a, b *timestamppb.Timestamp) bool {
 // record accept the overwrite because records above committed_revision
 // are not yet committed.
 func (db *database) ReplicateTentativeRecord(record *proto.Record, committedRevision int64) (*proto.Record, error) {
-	// Committed records cannot be overwritten — delegate to the standard
-	// idempotent-only path.
-	if record.Revision <= committedRevision {
-		return db.ReplicateRecord(record)
-	}
-
-	// Tentative record — attempt normal insert first.
-	inserted, err := db.ReplicateRecord(record)
-	if err == nil {
-		return inserted, nil
-	}
-
-	// If the error is not a content mismatch conflict, propagate it.
-	if !errors.Is(err, ErrReplicateConflict) {
-		return nil, err
-	}
-
-	// Tentative record conflict — overwrite by deleting the old row and
-	// re-inserting with the new contents.
-	if _, delErr := db.conn.Exec("DELETE FROM records WHERE revision = ?", record.Revision); delErr != nil {
-		return nil, fmt.Errorf("delete tentative record revision %d: %w", record.Revision, delErr)
-	}
-
-	return db.ReplicateRecord(record)
+	return db.replicate(record, record.Revision > committedRevision)
 }

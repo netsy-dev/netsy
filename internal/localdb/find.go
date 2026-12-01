@@ -5,6 +5,7 @@
 package localdb
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -372,37 +373,71 @@ func (db *database) FindRecordsAfterRevision(revision int64) ([]*proto.Record, e
 	return records, nil
 }
 
-func (db *database) FindRecordByRev(rev int64) (record *proto.Record, err error) {
-	query := "SELECT " +
-		"revision, " +
-		"key, " +
-		"created, " +
-		"deleted, " +
-		"create_revision, " +
-		"prev_revision, " +
-		"version, " +
-		"lease, " +
-		"dek, " +
-		"value, " +
-		"created_at, " +
-		"compacted_at, " +
-		"leader_id, " +
-		"replicated_at " +
-		"FROM records WHERE revision = ?"
-	rows, err := db.conn.Query(query, rev)
+const selectRecordColumns = "SELECT " +
+	"revision, " +
+	"key, " +
+	"created, " +
+	"deleted, " +
+	"create_revision, " +
+	"prev_revision, " +
+	"version, " +
+	"lease, " +
+	"dek, " +
+	"value, " +
+	"created_at, " +
+	"compacted_at, " +
+	"leader_id, " +
+	"replicated_at " +
+	"FROM records "
+
+// ReplayRows pins one SQLite read snapshot for the replay/live handoff.
+type ReplayRows struct {
+	rows  *sql.Rows
+	ready bool
+}
+
+// FindRecordsByRevisionRange pins a snapshot of the requested revisions in ascending order.
+func (db *database) FindRecordsByRevisionRange(ctx context.Context, startExclusive, endInclusive int64) (*ReplayRows, error) {
+	rows, err := db.conn.QueryContext(ctx, selectRecordColumns+"WHERE revision > ? AND revision <= ? ORDER BY revision", startExclusive, endInclusive)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
+	// SQLite establishes the snapshot on the first step, not on prepare.
+	ready := rows.Next()
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	return &ReplayRows{rows: rows, ready: ready}, nil
+}
 
-	if !rows.Next() {
+// Next returns the next record in revision order, or sql.ErrNoRows at the end.
+func (r *ReplayRows) Next() (*proto.Record, error) {
+	if !r.ready {
+		if err := r.rows.Err(); err != nil {
+			return nil, err
+		}
 		return nil, sql.ErrNoRows
 	}
+	record, err := scanRecord(r.rows)
+	r.ready = r.rows.Next()
+	return record, err
+}
 
+// Close releases the replay snapshot.
+func (r *ReplayRows) Close() error { return r.rows.Close() }
+
+// FindRecordByRev returns the record at rev, or sql.ErrNoRows if it is missing.
+func (db *database) FindRecordByRev(rev int64) (record *proto.Record, err error) {
+	return scanRecord(db.conn.QueryRow(selectRecordColumns+"WHERE revision = ?", rev))
+}
+
+// scanRecord decodes a SQLite row into a replication record.
+func scanRecord(rows interface{ Scan(...any) error }) (*proto.Record, error) {
 	var row proto.Record
 	var createdAtStr string
 	var compactedAtStr, replicatedAtStr sql.NullString
-	err = rows.Scan(
+	err := rows.Scan(
 		&row.Revision,
 		&row.Key,
 		&row.Created,

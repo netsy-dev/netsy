@@ -5,15 +5,15 @@
 package replication
 
 import (
+	"fmt"
+	"io"
 	"log/slog"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/netsy-dev/netsy/internal/localdb"
 	"github.com/netsy-dev/netsy/internal/nodestate"
 	"github.com/netsy-dev/netsy/internal/proto"
-	"github.com/netsy-dev/netsy/internal/watch"
 )
 
 // newTestFollowerDB creates a temporary SQLite database suitable for follower
@@ -54,30 +54,67 @@ func newTestFollower(t *testing.T) (*Follower, localdb.Database, *nodestate.Stat
 	return follower, db, state
 }
 
-// TestHandleInitialDoesNotScheduleLagCheck verifies bootstrap Initial messages
-// restore committed state without arming replica lag degradation while loading.
-func TestHandleInitialDoesNotScheduleLagCheck(t *testing.T) {
+// replayStream feeds a fixed sequence of Primary messages to a follower.
+type replayStream struct {
+	proto.Primary_FollowClient
+	messages []*proto.PrimaryMessage
+}
+
+// Recv returns the next message, or io.EOF when none remain.
+func (s *replayStream) Recv() (*proto.PrimaryMessage, error) {
+	if len(s.messages) == 0 {
+		return nil, io.EOF
+	}
+	msg := s.messages[0]
+	s.messages = s.messages[1:]
+	return msg, nil
+}
+
+// TestReplayPublishesOnlyConfirmedPrefix checks that neither a tentative row nor a missing record advances reads.
+func TestReplayPublishesOnlyConfirmedPrefix(t *testing.T) {
 	follower, db, state := newTestFollower(t)
-	wm := watch.NewManager(slog.Default(), db)
-	follower.watchManager = wm
-
-	if err := state.SetHealth(nodestate.HealthDegraded); err != nil {
-		t.Fatalf("SetHealth(Degraded) error = %v", err)
+	record := func(value string) *proto.Record {
+		return &proto.Record{Revision: 1, Key: []byte("key"), Value: []byte(value)}
 	}
-	if err := state.SetHealth(nodestate.HealthLoading); err != nil {
-		t.Fatalf("SetHealth(Loading) error = %v", err)
+	if _, err := db.ReplicateRecord(record("rolled back")); err != nil {
+		t.Fatal(err)
+	}
+	initial := &proto.PrimaryMessage{Payload: &proto.PrimaryMessage_Initial{Initial: &proto.Initial{CommittedRevision: 1}}}
+	stream := &replayStream{messages: []*proto.PrimaryMessage{initial}}
+	if err := follower.processStream(stream); err == nil || state.Committed() != 0 {
+		t.Fatal("trusted a tentative row without replay")
+	}
+	stream.messages = []*proto.PrimaryMessage{{Payload: &proto.PrimaryMessage_Record{Record: record("committed")}}, initial, {Payload: &proto.PrimaryMessage_Commit{Commit: 2}}}
+	if err := follower.processStream(stream); err == nil || state.Committed() != 1 {
+		t.Fatal("advanced past missing live record")
+	}
+	if got, err := db.FindRecordByRev(1); err != nil || string(got.Value) != "committed" {
+		t.Fatalf("replayed record: %v, %v", got, err)
+	}
+}
+
+// TestReplayResumesAfterEviction checks that a stream evicted mid-replay keeps
+// the records it delivered, so the next stream replays only the rest.
+func TestReplayResumesAfterEviction(t *testing.T) {
+	follower, _, state := newTestFollower(t)
+	record := func(rev int64) *proto.PrimaryMessage {
+		return &proto.PrimaryMessage{Payload: &proto.PrimaryMessage_Record{Record: &proto.Record{Revision: rev, Key: []byte(fmt.Sprintf("key-%d", rev)), Created: true, Value: []byte("value")}}}
+	}
+	initial := &proto.PrimaryMessage{Payload: &proto.PrimaryMessage_Initial{Initial: &proto.Initial{CommittedRevision: 3}}}
+
+	// The Primary evicts the stream before sending revision 3 and Initial.
+	if err := follower.processStream(&replayStream{messages: []*proto.PrimaryMessage{record(1), record(2)}}); err != nil {
+		t.Fatal(err)
+	}
+	if state.Committed() != 2 {
+		t.Fatalf("Committed() = %d after eviction, want 2", state.Committed())
 	}
 
-	if err := follower.handleInitial(&proto.Initial{CommittedRevision: 5}); err != nil {
-		t.Fatalf("handleInitial() error = %v", err)
+	// The next stream resumes after revision 2.
+	if err := follower.processStream(&replayStream{messages: []*proto.PrimaryMessage{record(3), initial}}); err != nil {
+		t.Fatal(err)
 	}
-
-	time.Sleep(committedRevisionLagGracePeriod + 250*time.Millisecond)
-
-	if state.Health() != nodestate.HealthLoading {
-		t.Fatalf("Health() = %s, want %s", state.Health(), nodestate.HealthLoading)
-	}
-	if state.Committed() != 5 {
-		t.Fatalf("Committed() = %d, want 5", state.Committed())
+	if state.Committed() != 3 || !follower.CaughtUp() {
+		t.Fatalf("Committed() = %d, CaughtUp() = %v; want 3, true", state.Committed(), follower.CaughtUp())
 	}
 }

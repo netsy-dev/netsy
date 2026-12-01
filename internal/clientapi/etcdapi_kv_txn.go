@@ -14,7 +14,6 @@ import (
 
 	"github.com/netsy-dev/netsy/internal/localdb"
 	"github.com/netsy-dev/netsy/internal/primary"
-	"github.com/netsy-dev/netsy/internal/proto"
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 )
 
@@ -103,18 +102,6 @@ func (cs *ClientAPIServer) ApplyTxn(ctx context.Context, r *pb.TxnRequest) (resp
 		cs.logger.Debug("txn deleted", "key", string(inserted.Key), "rev", inserted.Revision)
 	} else if inserted != nil {
 		cs.logger.Debug("txn updated", "key", string(inserted.Key), "rev", inserted.Revision)
-	}
-	// Distribute to watchers — the record is already in memory
-	// and committed_revision has been advanced by LeaderTxn.
-	if inserted != nil {
-		var prevRecord *proto.Record
-		if !inserted.Created && inserted.PrevRevision > 0 {
-			prevRecord, err = cs.db.FindRecordByRev(inserted.PrevRevision)
-			if err != nil {
-				cs.logger.Debug("find prev", "key", string(inserted.Key), "rev", inserted.Revision, "prev", inserted.PrevRevision, "err", err.Error())
-			}
-		}
-		cs.watchManager.Distribute(inserted, prevRecord)
 	}
 	return resp, nil
 }

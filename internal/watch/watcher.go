@@ -211,14 +211,11 @@ func (w *Watcher) CreateWatch(r *pb.WatchCreateRequest, latestRevision int64, co
 	// get cancel function associated with watch server
 	_, cancelFunc := context.WithCancel(w.client.Context())
 
-	// Check if start revision exists or has been compacted.
-	// If set to zero, use latest (committed) revision.
-	var revision int64
+	// SQLite may already contain a future revision that Watches haven't reached.
+	revision := latestRevision
 	var compacted bool
 	var err error
-	if r.StartRevision == 0 {
-		revision = latestRevision
-	} else {
+	if r.StartRevision != 0 && r.StartRevision <= latestRevision {
 		revision, compacted, _, err = getRevision(r.StartRevision)
 	}
 	respHeader.Revision = revision
@@ -228,30 +225,25 @@ func (w *Watcher) CreateWatch(r *pb.WatchCreateRequest, latestRevision int64, co
 		if compacted {
 			compactRevision = r.StartRevision
 			cancelReason = fmt.Sprintf("revision '%d' has been compacted", r.StartRevision)
-		} else if r.StartRevision <= latestRevision {
+		} else {
 			respHeader.Revision = r.StartRevision
 			cancelReason = fmt.Sprintf("failed to get revision '%d' for CreateWatch: %v", r.StartRevision, err)
-		} else {
-			// if asking for future revision, use latest
-			revision = latestRevision
 		}
-		if cancelReason != "" {
-			logger.Debug("create watch failed", "reason", cancelReason, "start_revision", r.StartRevision)
-			_ = w.Send(&pb.WatchResponse{
-				Header:  respHeader,
-				Created: true,
-				WatchId: watchID,
-			})
-			_ = w.Send(&pb.WatchResponse{
-				Header:          respHeader,
-				Canceled:        true,
-				CancelReason:    cancelReason,
-				CompactRevision: compactRevision,
-				WatchId:         watchID,
-			})
-			cancelFunc()
-			return
-		}
+		logger.Debug("create watch failed", "reason", cancelReason, "start_revision", r.StartRevision)
+		_ = w.Send(&pb.WatchResponse{
+			Header:  respHeader,
+			Created: true,
+			WatchId: watchID,
+		})
+		_ = w.Send(&pb.WatchResponse{
+			Header:          respHeader,
+			Canceled:        true,
+			CancelReason:    cancelReason,
+			CompactRevision: compactRevision,
+			WatchId:         watchID,
+		})
+		cancelFunc()
+		return
 	}
 
 	// prep watch

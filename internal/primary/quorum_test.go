@@ -278,7 +278,9 @@ func TestQuorumRollbackAndRetryViaPath1(t *testing.T) {
 	// Give chunk buffer flush goroutine a moment to complete.
 	time.Sleep(50 * time.Millisecond)
 
-	// Retry: quorum path should fall back to Path 1 (replica is degraded).
+	// Even if a heartbeat restores quorum before retry, the replacement
+	// must be durable in storage, not committed on a late receipt for slot 1.
+	entry.SetHealth(nodestate.HealthHealthy)
 	_, resp, err := srv.LeaderTxn(context.Background(), createReq)
 	if err != nil {
 		t.Fatalf("LeaderTxn() retry error = %v", err)

@@ -5,12 +5,16 @@
 package primary
 
 import (
+	"context"
 	"io"
 	"log/slog"
+	"strconv"
 
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"github.com/netsy-dev/netsy/internal/localdb"
 	"github.com/netsy-dev/netsy/internal/mtls"
 	"github.com/netsy-dev/netsy/internal/nodestate"
 	"github.com/netsy-dev/netsy/internal/proto"
@@ -25,6 +29,7 @@ const streamBufferSize = 256
 type followSession struct {
 	nodeID string
 	sendCh chan *proto.PrimaryMessage
+	done   chan struct{}
 }
 
 // addFollowStream registers a new follow session for the given node,
@@ -34,12 +39,15 @@ func (s *Server) addFollowStream(nodeID string) *followSession {
 	defer s.followMu.Unlock()
 
 	if old, ok := s.followStreams[nodeID]; ok {
+		close(old.done)
 		close(old.sendCh)
 	}
+	s.replicas.Add(nodeID)
 
 	session := &followSession{
 		nodeID: nodeID,
 		sendCh: make(chan *proto.PrimaryMessage, streamBufferSize),
+		done:   make(chan struct{}),
 	}
 	s.followStreams[nodeID] = session
 	return session
@@ -53,24 +61,29 @@ func (s *Server) removeFollowStream(nodeID string, session *followSession) {
 	defer s.followMu.Unlock()
 
 	if current, ok := s.followStreams[nodeID]; ok && current == session {
-		close(current.sendCh)
-		delete(s.followStreams, nodeID)
+		s.closeSessionLocked(current)
 	}
 }
 
+// closeSessionLocked stops new sends and removes the Replica from quorum tracking.
+func (s *Server) closeSessionLocked(session *followSession) {
+	close(session.done)
+	close(session.sendCh)
+	delete(s.followStreams, session.nodeID)
+	s.replicas.Remove(session.nodeID)
+}
+
 // broadcastToFollowers enqueues a message to all active follow sessions.
-// If a session's buffer is full the message is dropped for that session
-// (the degradation loop will eventually mark the replica as unhealthy).
+// End slow sessions at the last contiguous message, never skip a message.
 func (s *Server) broadcastToFollowers(msg *proto.PrimaryMessage) {
-	s.followMu.RLock()
-	defer s.followMu.RUnlock()
+	s.followMu.Lock()
+	defer s.followMu.Unlock()
 
 	for _, session := range s.followStreams {
 		select {
 		case session.sendCh <- msg:
 		default:
-			// Buffer full — drop message. The degradation loop will
-			// handle marking the replica as unhealthy.
+			s.closeSessionLocked(session)
 		}
 	}
 }
@@ -81,9 +94,8 @@ func (s *Server) resetFollowStreams() {
 	s.followMu.Lock()
 	defer s.followMu.Unlock()
 
-	for nodeID, session := range s.followStreams {
-		close(session.sendCh)
-		delete(s.followStreams, nodeID)
+	for _, session := range s.followStreams {
+		s.closeSessionLocked(session)
 	}
 }
 
@@ -102,58 +114,101 @@ func (s *Server) Follow(stream proto.Primary_FollowServer) error {
 
 	logger := s.logger.With("replica", nodeID)
 	logger.Info("follow stream opened")
+	resume := metadata.ValueFromIncomingContext(stream.Context(), "netsy-resume-after")
+	var replicaCommitted int64
+	if len(resume) != 0 {
+		replicaCommitted, err = strconv.ParseInt(resume[0], 10, 64)
+		if len(resume) != 1 || err != nil || replicaCommitted < 0 {
+			return status.Error(codes.InvalidArgument, "invalid netsy-resume-after")
+		}
+		if err := stream.SetHeader(metadata.Pairs("netsy-resume-after", resume[0])); err != nil {
+			return err
+		}
+	}
 
 	// Register the replica in the health tracker and the follow streams.
-	s.replicas.Add(nodeID)
+	select {
+	case s.leaderTxnGate <- struct{}{}:
+	case <-stream.Context().Done():
+		return stream.Context().Err()
+	}
+	committed := s.state.Committed()
+	var replay *localdb.ReplayRows
+	if len(resume) != 0 {
+		if err := s.requireActivePrimary(); err != nil {
+			<-s.leaderTxnGate
+			return err
+		}
+		if replicaCommitted > committed {
+			<-s.leaderTxnGate
+			return status.Error(codes.FailedPrecondition, "primary is behind replica's committed revision")
+		}
+		// Release the SQL snapshot even if the sender is still blocked in Send.
+		replayCtx, cancel := context.WithCancel(stream.Context())
+		defer cancel()
+		replay, err = s.db.FindRecordsByRevisionRange(replayCtx, replicaCommitted, committed)
+		if err != nil {
+			<-s.leaderTxnGate
+			return err
+		}
+	}
 	session := s.addFollowStream(nodeID)
+	compaction := s.state.Compaction()
+	<-s.leaderTxnGate
 	if s.metrics != nil {
 		s.metrics.ReplicationStreams.Inc()
 	}
 
 	defer func() {
 		s.removeFollowStream(nodeID, session)
-		s.replicas.Remove(nodeID)
 		if s.metrics != nil {
 			s.metrics.ReplicationStreams.Dec()
 		}
 		logger.Info("follow stream closed")
 	}()
 
-	// Send the initial message with current committed and compaction
-	// revisions.
+	// A single sender orders replay, Initial, and queued live messages. Returning
+	// from the RPC cancels a blocked transport Send or Recv after eviction.
+	done := make(chan error, 2)
+	go func() {
+		if err := sendFollowInitial(stream, replay, replicaCommitted, committed, compaction); err != nil {
+			done <- err
+			return
+		}
+		go func() { done <- s.followRecvLoop(stream, session, logger) }()
+		done <- s.followSendLoop(stream, session, logger)
+	}()
+	select {
+	case <-session.done:
+		return nil
+	case err := <-done:
+		return err
+	}
+}
+
+// sendFollowInitial sends the pinned replay prefix and its cutover marker.
+func sendFollowInitial(stream proto.Primary_FollowServer, replay *localdb.ReplayRows, replicaCommitted, committed, compaction int64) error {
+	if replay != nil {
+		defer func() { _ = replay.Close() }()
+		for rev := replicaCommitted; rev < committed; rev++ {
+			record, err := replay.Next()
+			if err != nil {
+				return err
+			}
+			if err := stream.Send(&proto.PrimaryMessage{Payload: &proto.PrimaryMessage_Record{Record: record}}); err != nil {
+				return err
+			}
+		}
+	}
 	initial := &proto.PrimaryMessage{
 		Payload: &proto.PrimaryMessage_Initial{
 			Initial: &proto.Initial{
-				CommittedRevision:  s.state.Committed(),
-				CompactionRevision: s.state.Compaction(),
+				CommittedRevision:  committed,
+				CompactionRevision: compaction,
 			},
 		},
 	}
-	if err := stream.Send(initial); err != nil {
-		return err
-	}
-
-	// Start the send loop in a separate goroutine. It reads from the
-	// session channel and forwards messages to the stream.
-	sendErr := make(chan error, 1)
-	go func() {
-		sendErr <- s.followSendLoop(stream, session, logger)
-	}()
-
-	// Receive loop — process inbound receipts from the replica.
-	recvErr := s.followRecvLoop(stream, nodeID, logger)
-
-	// Wait for send loop to finish (it will end when the session
-	// channel is closed or the stream context is cancelled).
-	select {
-	case err := <-sendErr:
-		if err != nil && recvErr == nil {
-			return err
-		}
-	default:
-	}
-
-	return recvErr
+	return stream.Send(initial)
 }
 
 // followSendLoop reads messages from the session channel and sends them
@@ -170,7 +225,8 @@ func (s *Server) followSendLoop(stream proto.Primary_FollowServer, session *foll
 
 // followRecvLoop reads ReplicaMessages from the stream and processes
 // receipts. It returns when the stream ends or an error occurs.
-func (s *Server) followRecvLoop(stream proto.Primary_FollowServer, nodeID string, logger *slog.Logger) error {
+func (s *Server) followRecvLoop(stream proto.Primary_FollowServer, session *followSession, logger *slog.Logger) error {
+	nodeID := session.nodeID
 	for {
 		msg, err := stream.Recv()
 		if err == io.EOF {
@@ -194,12 +250,18 @@ func (s *Server) followRecvLoop(stream proto.Primary_FollowServer, nodeID string
 		health := nodestate.HealthFromProto(hb.GetHealthState())
 		primary := nodestate.PrimaryFromProto(hb.GetPrimaryState())
 
+		s.followMu.RLock()
+		if s.followStreams[nodeID] != session {
+			s.followMu.RUnlock()
+			return nil
+		}
 		if msg.GetRevision() > 0 {
 			s.replicas.UpdateReceipt(nodeID, health, primary, hb.GetLatestRevision())
 			s.collectReceipt(nodeID, msg.GetRevision())
 		} else {
 			s.replicas.UpdateHeartbeat(nodeID, health, primary, hb.GetLatestRevision())
 		}
+		s.followMu.RUnlock()
 	}
 }
 

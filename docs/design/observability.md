@@ -61,7 +61,7 @@ These metrics make long-running phases visible beyond the high-level state gauge
 | `netsy_local_db_rebuilds_total` | Counter | `reason` | Number of times a Node discards or rebuilds local database state and starts over from snapshot, chunks, or a fresh schema. |
 | `netsy_primary_preflight_stage_duration_seconds` | Histogram | `stage`, `result` | Duration of Primary preflight stages. |
 | `netsy_primary_drain_duration_seconds` | Histogram | `result` | Time spent draining before stepping down or exiting. |
-| `netsy_primary_chunk_buffer_flushes_total` | Counter | `trigger`, `result` | Chunk buffer flush attempts. `trigger` values: `size`, `age`, `draining`, `rollback`, `manual`. |
+| `netsy_primary_chunk_buffer_flushes_total` | Counter | `trigger`, `result` | Chunk buffer flush attempts. `trigger` values: `size`, `age`, `draining`, `rollback`, `quorum_lost`, `manual`. |
 | `netsy_primary_chunk_buffer_flush_duration_seconds` | Histogram | `trigger`, `result` | Chunk buffer flush duration. |
 
 ### Client API (Read and Write Proxy)

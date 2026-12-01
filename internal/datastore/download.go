@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/netsy-dev/netsy/internal/datafile"
-	"github.com/netsy-dev/netsy/internal/localdb"
 	"github.com/netsy-dev/netsy/internal/metrics"
 	pb "github.com/netsy-dev/netsy/internal/proto"
 	"github.com/netsy-dev/netsy/internal/storage"
@@ -64,16 +63,43 @@ func downloadToTempFile(ctx context.Context, store storage.ObjectStorage, key st
 	return tempFile, size, nil
 }
 
-// DownloadAndImportFile downloads a Netsy chunk or snapshot file from object
-// storage and replays its records into SQLite.
-func DownloadAndImportFile(
+// ReplayDurable visits the snapshot, then subsequent chunks. It skips chunk
+// records at or below the snapshot revision.
+func ReplayDurable(ctx context.Context, logger *slog.Logger, store storage.ObjectStorage, snapshot *LatestSnapshotInfo, m *metrics.ObjectStorageMetrics, replay func(*pb.Record) error) error {
+	var floor int64
+	if snapshot != nil && snapshot.Found {
+		if err := DownloadAndReplayFile(ctx, logger, store, snapshot.Key, pb.FileKind_KIND_SNAPSHOT, m, replay); err != nil {
+			return err
+		}
+		floor = snapshot.Revision
+	}
+	chunks, err := ListChunks(ctx, store, floor)
+	if err != nil {
+		return err
+	}
+	for _, chunk := range chunks {
+		if err := DownloadAndReplayFile(ctx, logger, store, chunk.Key, pb.FileKind_KIND_CHUNK, m, func(r *pb.Record) error {
+			if r.Revision <= floor {
+				return nil
+			}
+			return replay(r)
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// DownloadAndReplayFile downloads a Netsy chunk or snapshot file from object
+// storage and passes each record to replay, in revision order.
+func DownloadAndReplayFile(
 	ctx context.Context,
 	logger *slog.Logger,
-	db localdb.Database,
 	store storage.ObjectStorage,
 	key string,
 	expectedKind pb.FileKind,
 	storageMetrics *metrics.ObjectStorageMetrics,
+	replay func(record *pb.Record) error,
 ) error {
 	readStart := time.Now()
 	reader, err := store.GetStream(ctx, key)
@@ -96,7 +122,7 @@ func DownloadAndImportFile(
 		if err != nil {
 			return fmt.Errorf("read record %d from %s: %w", i, key, err)
 		}
-		if _, err := db.ReplicateRecord(record); err != nil {
+		if err := replay(record); err != nil {
 			return fmt.Errorf("replicate record %d from %s: %w", i, key, err)
 		}
 		recordCount++

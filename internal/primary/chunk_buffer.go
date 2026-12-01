@@ -232,6 +232,69 @@ func (b *chunkBuffer) flush(ctx context.Context, trigger string) error {
 	return nil
 }
 
+// takeForSyncWrite returns the buffered records so a synchronous write can
+// upload them in the same chunk as its own record, keeping them buffered
+// until finishSyncWrite reports the upload succeeded. It returns nil when the
+// buffer is empty or a flush is already uploading it.
+func (b *chunkBuffer) takeForSyncWrite() []*proto.Record {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if len(b.records) == 0 || b.flushing {
+		return nil
+	}
+	b.flushing = true
+	records := make([]*proto.Record, len(b.records))
+	copy(records, b.records)
+	return records
+}
+
+// finishSyncWrite completes a takeForSyncWrite. When the upload succeeded
+// the records leave the buffer; otherwise they stay for a later flush. The
+// result counts as a "quorum_lost" flush in the flush metrics.
+func (b *chunkBuffer) finishSyncWrite(records []*proto.Record, uploadErr error, duration time.Duration) {
+	if len(records) == 0 {
+		return
+	}
+
+	b.mu.Lock()
+	b.flushing = false
+	result := "error"
+	if uploadErr == nil {
+		result = "success"
+		var size int64
+		for _, record := range records {
+			size += int64(googlepb.Size(record))
+		}
+		b.records = b.records[len(records):]
+		b.bytes = max(b.bytes-size, 0)
+		if len(b.records) == 0 {
+			b.oldestAt = time.Time{}
+		}
+	}
+	if b.metrics != nil {
+		b.metrics.ChunkBufferFlushes.WithLabelValues("quorum_lost", result).Inc()
+		b.metrics.ChunkBufferFlushDur.WithLabelValues("quorum_lost", result).Observe(duration.Seconds())
+		b.metrics.ChunkBufferRecords.Set(float64(len(b.records)))
+		b.metrics.ChunkBufferBytes.Set(float64(b.bytes))
+	}
+	b.mu.Unlock()
+
+	level := slog.LevelInfo
+	if uploadErr != nil {
+		level = slog.LevelWarn
+	}
+	b.logger.Log(context.Background(), level, "chunk_buffer_flush_completed",
+		"trigger", "quorum_lost",
+		"result", result,
+		"records", len(records),
+		"first_revision", records[0].GetRevision(),
+		"last_revision", records[len(records)-1].GetRevision(),
+		"duration_ms", duration.Milliseconds(),
+		"error", uploadErr,
+	)
+}
+
 // noteWritten records that revision was written to object storage outside
 // the buffer (a synchronous write or preflight) and notifies onWritten.
 // It is a no-op on a nil buffer.

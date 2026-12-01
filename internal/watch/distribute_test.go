@@ -32,6 +32,57 @@ func (s closedWatcherStream) Context() context.Context     { return s.ctx }
 func (s closedWatcherStream) SendMsg(interface{}) error    { return nil }
 func (s closedWatcherStream) RecvMsg(interface{}) error    { return nil }
 
+// replayReader lets a test request watch progress during a replay read.
+type replayReader func(int64) (*proto.Record, error)
+
+// FindRecordByRev runs the test's replay read.
+func (read replayReader) FindRecordByRev(rev int64) (*proto.Record, error) { return read(rev) }
+
+// TestDeliverCommittedDoesNotSkipReplayedEvents checks ordered delivery and stream closure on a gap.
+func TestDeliverCommittedDoesNotSkipReplayedEvents(t *testing.T) {
+	records := map[int64]*proto.Record{2: {Revision: 2, Key: []byte("k"), Value: []byte("a")}, 3: {Revision: 3, Key: []byte("k"), Value: []byte("b")}}
+	var progress func(context.Context) (bool, error)
+	m := NewManager(slog.Default(), replayReader(func(rev int64) (*proto.Record, error) {
+		if rev == 2 {
+			_, _ = progress(t.Context())
+		}
+		if record := records[rev]; record != nil {
+			return record, nil
+		}
+		return nil, sql.ErrNoRows
+	}))
+	m.DeliverCommitted(1)
+	w := NewWatcher(closedWatcherStream{ctx: t.Context()})
+	w.watches = map[int64]watchEntry{1: {key: []byte("k"), cancel: func() {}}}
+	w.progress[1] = true
+	progress = w.ReportProgressOnInterval(m.DeliveredRevision, m.logger)
+	m.Register(w)
+	m.DeliverCommitted(3)
+	if msg := <-w.InboxCh(); msg.Header.Revision != 1 || len(msg.Events) != 0 {
+		t.Fatalf("progress during replay = %v, want revision 1", msg)
+	}
+	for i, value := range []string{"a", "b"} {
+		select {
+		case msg := <-w.InboxCh():
+			if msg.Header.Revision != int64(i+2) || string(msg.Events[0].Kv.Value) != value {
+				t.Fatal(msg)
+			}
+		default:
+			t.Fatal("missing replayed event")
+		}
+	}
+	_, _ = progress(t.Context())
+	if msg := <-w.InboxCh(); msg.Header.Revision != 3 || len(msg.Events) != 0 {
+		t.Fatalf("progress after replay = %v, want revision 3", msg)
+	}
+	m.DeliverCommitted(4)
+	select {
+	case <-w.Done():
+	default:
+		t.Fatal("missing event left watch open")
+	}
+}
+
 func TestDistributeDeliversToHealthyWatcher(t *testing.T) {
 	t.Parallel()
 

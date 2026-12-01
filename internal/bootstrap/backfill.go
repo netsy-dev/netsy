@@ -6,86 +6,27 @@ package bootstrap
 
 import (
 	"context"
-	"fmt"
-
 	"log/slog"
 
 	"github.com/netsy-dev/netsy/internal/datastore"
 	"github.com/netsy-dev/netsy/internal/localdb"
 	"github.com/netsy-dev/netsy/internal/metrics"
-	pb "github.com/netsy-dev/netsy/internal/proto"
+	"github.com/netsy-dev/netsy/internal/proto"
 	"github.com/netsy-dev/netsy/internal/storage"
 )
 
-// importLatestSnapshot imports the newest durable snapshot into an empty local
-// database when object storage has one available.
-func importLatestSnapshot(
-	ctx context.Context,
-	logger *slog.Logger,
-	db localdb.Database,
-	snapshotInfo *datastore.LatestSnapshotInfo,
-	storageClient storage.ObjectStorage,
-	storageMetrics *metrics.ObjectStorageMetrics,
-) error {
-	if snapshotInfo == nil || !snapshotInfo.Found {
-		return nil
-	}
-
-	logger.Info("database is empty, importing latest snapshot",
-		"key", snapshotInfo.Key,
-		"revision", snapshotInfo.Revision,
-	)
-
-	return datastore.DownloadAndImportFile(
-		ctx,
-		logger,
-		db,
-		storageClient,
-		snapshotInfo.Key,
-		pb.FileKind_KIND_SNAPSHOT,
-		storageMetrics,
-	)
-}
-
-// backfillChunksFromRevision replays every chunk file above fromRevision into
-// the local database. Idempotent record replay allows this to overlap with
-// live replication safely during bootstrap.
-func backfillChunksFromRevision(
-	ctx context.Context,
-	logger *slog.Logger,
-	db localdb.Database,
-	fromRevision int64,
-	storageClient storage.ObjectStorage,
-	storageMetrics *metrics.ObjectStorageMetrics,
-) error {
-	chunks, err := datastore.ListChunks(ctx, storageClient, fromRevision)
-	if err != nil {
-		return fmt.Errorf("list chunks: %w", err)
-	}
-
-	if len(chunks) == 0 {
-		logger.Info("no chunk files found for backfill", "from_revision", fromRevision)
-		return nil
-	}
-
-	logger.Info("backfilling chunk files",
-		"from_revision", fromRevision,
-		"count", len(chunks),
-	)
-
-	for _, chunk := range chunks {
-		if err := datastore.DownloadAndImportFile(
-			ctx,
-			logger,
-			db,
-			storageClient,
-			chunk.Key,
-			pb.FileKind_KIND_CHUNK,
-			storageMetrics,
-		); err != nil {
-			return fmt.Errorf("import chunk %s: %w", chunk.Key, err)
+// restoreDurable reconciles even populated databases after restart. Only the
+// contiguous prefix verified from storage is safe to serve before election.
+func restoreDurable(ctx context.Context, logger *slog.Logger, db localdb.Database, store storage.ObjectStorage, snapshot *datastore.LatestSnapshotInfo, m *metrics.ObjectStorageMetrics) (int64, error) {
+	var confirmed int64
+	err := datastore.ReplayDurable(ctx, logger, store, snapshot, m, func(r *proto.Record) error {
+		if _, err := db.ReplicateTentativeRecord(r, confirmed); err != nil {
+			return err
 		}
-	}
-
-	return nil
+		if r.Revision == confirmed+1 {
+			confirmed++
+		}
+		return nil
+	})
+	return confirmed, err
 }

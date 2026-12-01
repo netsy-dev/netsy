@@ -6,7 +6,6 @@ package primary
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -15,31 +14,31 @@ import (
 	"github.com/netsy-dev/netsy/internal/storage"
 )
 
-// errChunkAlreadyExists reports that a strict create-only chunk write found an
-// existing object at the target revision key.
-var errChunkAlreadyExists = errors.New("chunk already exists")
-
-// writeRecord writes a single record to object storage as a chunk file.
-func (ps *Server) writeRecord(ctx context.Context, record *pb.Record) error {
-	key, data, err := datastore.MarshalChunk(record, ps.config.NodeID)
-	if err != nil {
-		return err
+// marshalSyncChunk encodes the records for one synchronous chunk write. The
+// chunk is named after its last record. A single record keeps the plain
+// single-record encoding used before buffered records could join it.
+func (ps *Server) marshalSyncChunk(records []*pb.Record) (key string, data []byte, err error) {
+	if len(records) == 1 {
+		return datastore.MarshalChunk(records[0], ps.config.NodeID)
 	}
+	return datastore.MarshalChunkBatch(records, ps.config.NodeID)
+}
 
+// writeChunk creates an encoded chunk file in object storage, retrying once
+// on failure. The retry accepts an existing object with identical contents,
+// since a first attempt reported as failed may still have been stored.
+func (ps *Server) writeChunk(ctx context.Context, key string, data []byte) error {
 	start := time.Now()
-	err = ps.storageClient.PutIfMatch(ctx, key, data, "")
+	err := ps.storageClient.PutIfMatch(ctx, key, data, "")
 	if err != nil {
 		ps.logger.Debug("first upload attempt failed, retrying once", "error", err, "key", key)
 		if ps.retryMetrics != nil {
 			ps.retryMetrics.Inc("object_storage_write")
 		}
-		err = ps.storageClient.PutIfMatch(ctx, key, data, "")
+		err = storage.PutIfAbsent(ctx, ps.storageClient, key, data)
 		if err != nil {
 			if ps.storageMetrics != nil {
 				ps.storageMetrics.ObserveWrite("chunk", "sync", int64(len(data)), time.Since(start), err)
-			}
-			if errors.Is(err, storage.ErrPrecondition) {
-				return fmt.Errorf("%w: %s: %w", errChunkAlreadyExists, key, err)
 			}
 			return fmt.Errorf("object storage upload failed after retry: %w", err)
 		}
@@ -49,7 +48,7 @@ func (ps *Server) writeRecord(ctx context.Context, record *pb.Record) error {
 	if ps.storageMetrics != nil {
 		ps.storageMetrics.ObserveWrite("chunk", "sync", int64(len(data)), time.Since(start), nil)
 	}
-	ps.logger.Debug("object_storage_write", "revision", record.Revision, "key", key, "kind", "chunk", "mode", "sync")
+	ps.logger.Debug("object_storage_write", "key", key, "kind", "chunk", "mode", "sync")
 	return nil
 }
 

@@ -7,7 +7,6 @@ package watch
 import (
 	"fmt"
 	"log/slog"
-	"sort"
 	"sync"
 	"sync/atomic"
 
@@ -40,9 +39,7 @@ type Manager struct {
 	// this are rejected. Raised atomically during compaction notice
 	// acceptance and persisted durably after cluster-wide confirmation.
 	watchAdmissionFloor atomic.Int64
-
-	pendingMu sync.Mutex
-	pending   map[int64]struct{}
+	deliveredRevision   atomic.Int64
 }
 
 // NewManager creates a new watch Manager.
@@ -51,7 +48,6 @@ func NewManager(logger *slog.Logger, db RecordReader) *Manager {
 		logger:   logger,
 		db:       db,
 		watchers: make(map[int64]*Watcher),
-		pending:  make(map[int64]struct{}),
 	}
 }
 
@@ -62,6 +58,19 @@ func (m *Manager) Register(w *Watcher) int64 {
 
 	m.watchers[w.id] = w
 	return w.id
+}
+
+// closeStreams forces clients to resume when a committed event cannot be delivered.
+func (m *Manager) closeStreams() {
+	m.mu.RLock()
+	watchers := make([]*Watcher, 0, len(m.watchers))
+	for _, w := range m.watchers {
+		watchers = append(watchers, w)
+	}
+	m.mu.RUnlock()
+	for _, w := range watchers {
+		w.Cleanup(m, m.logger)
+	}
 }
 
 // Unregister removes a watcher from the manager.
@@ -166,57 +175,25 @@ func (m *Manager) Distribute(record *proto.Record, prevRecord *proto.Record) {
 	for _, w := range slowWatchers {
 		w.Cleanup(m, m.logger)
 	}
+	m.deliveredRevision.Store(record.Revision)
 }
 
-// EnqueueWatchRevision buffers a revision for watch delivery once
-// committed_revision advances past it. Used by Replicas that receive
-// records before the corresponding commit message.
-func (m *Manager) EnqueueWatchRevision(revision int64) {
-	if revision <= 0 {
+// DeliveredRevision is the last revision whose events have been queued for Watches.
+func (m *Manager) DeliveredRevision() int64 { return m.deliveredRevision.Load() }
+
+// DeliverCommitted delivers the newly confirmed interval before reporting watch progress.
+func (m *Manager) DeliverCommitted(committed int64) {
+	m.mu.RLock()
+	if len(m.watchers) == 0 {
+		m.deliveredRevision.Store(committed)
+		m.mu.RUnlock()
 		return
 	}
-
-	m.pendingMu.Lock()
-	m.pending[revision] = struct{}{}
-	m.pendingMu.Unlock()
-}
-
-// ResetPending discards all buffered revisions. Called when the
-// replication stream reconnects, since any pending entries from the
-// previous stream are stale.
-func (m *Manager) ResetPending() {
-	m.pendingMu.Lock()
-	m.pending = make(map[int64]struct{})
-	m.pendingMu.Unlock()
-}
-
-// AdvanceCommittedRevision delivers all pending watch events with
-// revisions up to and including rev, in ascending revision order.
-func (m *Manager) AdvanceCommittedRevision(rev int64) {
-	m.pendingMu.Lock()
-
-	var ready []int64
-	for r := range m.pending {
-		if r <= rev {
-			ready = append(ready, r)
-		}
+	m.mu.RUnlock()
+	for revision := m.DeliveredRevision() + 1; revision <= committed; revision++ {
+		m.distributeFromDB(revision)
 	}
-
-	if len(ready) == 0 {
-		m.pendingMu.Unlock()
-		return
-	}
-
-	sort.Slice(ready, func(i, j int) bool { return ready[i] < ready[j] })
-
-	for _, r := range ready {
-		delete(m.pending, r)
-	}
-	m.pendingMu.Unlock()
-
-	for _, r := range ready {
-		m.distributeFromDB(r)
-	}
+	m.deliveredRevision.Store(committed)
 }
 
 // WatchCount returns the total number of active watches across all
@@ -292,14 +269,24 @@ func (m *Manager) distributeFromDB(revision int64) {
 	record, err := m.db.FindRecordByRev(revision)
 	if err != nil {
 		m.logger.Warn("failed to read record for watch delivery", "revision", revision, "error", err)
+		m.closeStreams()
 		return
 	}
+	if record.CompactedAt != nil {
+		m.closeStreams()
+		return
+	}
+	m.DeliverRecord(record)
+}
 
+// DeliverRecord queues a committed record and its previous value for matching Watches.
+func (m *Manager) DeliverRecord(record *proto.Record) {
 	var prevRecord *proto.Record
 	if !record.Created && record.PrevRevision > 0 {
+		var err error
 		prevRecord, err = m.db.FindRecordByRev(record.PrevRevision)
 		if err != nil {
-			m.logger.Debug("failed to read prev record for watch delivery", "revision", revision, "prev_revision", record.PrevRevision, "error", err)
+			m.logger.Debug("failed to read prev record for watch delivery", "revision", record.Revision, "prev_revision", record.PrevRevision, "error", err)
 		}
 	}
 

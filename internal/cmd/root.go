@@ -435,7 +435,11 @@ func NewRootCmd() *cobra.Command {
 			}
 		})
 
-		go heartbeatSender.Run(ctx)
+		heartbeatDone := make(chan struct{})
+		go func() {
+			defer close(heartbeatDone)
+			heartbeatSender.Run(ctx)
+		}()
 
 		// Complete node loading and backfill before serving client traffic.
 		bootstrapResult, err := bootstrap.Run(
@@ -448,6 +452,7 @@ func NewRootCmd() *cobra.Command {
 			peerManager,
 			electionRunner,
 			follower,
+			watchManager,
 			bootstrapMetrics,
 			storageMetrics,
 		)
@@ -455,6 +460,8 @@ func NewRootCmd() *cobra.Command {
 			filteredLogger.Error("bootstrap failed", "error", err)
 			jitterWaitThenExit(filteredLogger)
 		}
+		heartbeatSender.EnableRecovery(follower.CaughtUp)
+
 		snapshotWorker.InitializeWithSnapshot(bootstrapResult.LatestSnapshotInfo)
 		cleaner.InitializeWithSnapshot(bootstrapResult.LatestSnapshotInfo)
 		cleaner.Start()
@@ -551,6 +558,11 @@ func NewRootCmd() *cobra.Command {
 		}
 
 		cancel() // stop heartbeat sender and other background goroutines
+
+		// Wait for the heartbeat sender to stop, so a heartbeat already in
+		// progress cannot return this node to Healthy after it is marked
+		// Degraded below.
+		<-heartbeatDone
 
 		// Mark node as degraded health
 		if err := state.SetHealth(nodestate.HealthDegraded); err != nil {
