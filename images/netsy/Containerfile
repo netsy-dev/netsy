@@ -2,39 +2,15 @@
 # Copyright The Netsy Authors
 # SPDX-License-Identifier: Apache-2.0
 
-# Build stage: glibc toolchain (gcc, libc6-dev, make, git) for the CGO SQLite build
-FROM golang:1.27.4-trixie@sha256:430985542100b871e108ccc00e8dcc5eef08ca14ee5825e98ebf563d8ffec4ee AS builder
-WORKDIR /workspace
+# Packaging-only Containerfile for ocimage (`make image`). CI builds
+# bin/linux_<arch>/netsy first in the Debian 13 Go image, so the binaries link
+# the same glibc as this runtime image.
 
-ARG BUILD_VERSION=dev
-ARG BUILD_DATE=unknown
-ARG COMMIT_HASH=unknown
-ARG COMMIT_DATE=unknown
-ARG COMMIT_BRANCH=unknown
-
-# Copy go mod files
-COPY go.mod go.sum ./
-RUN go mod download
-
-# Copy source code
-COPY . .
-
-# Build the server (requires CGO for SQLite)
-RUN make build GOOS=linux \
-    BUILD_VERSION="${BUILD_VERSION}" \
-    BUILD_DATE="${BUILD_DATE}" \
-    COMMIT_HASH="${COMMIT_HASH}" \
-    COMMIT_DATE="${COMMIT_DATE}" \
-    COMMIT_BRANCH="${COMMIT_BRANCH}"
-
-# Fail the build if the binary needs a library the runtime image lacks.
-# base-nossl provides glibc (libc, libm, libdl, libpthread, libresolv) only.
-RUN ldd bin/netsy && \
-    ! ldd bin/netsy | grep -v -E '^\s*(linux-vdso|/lib.*/ld-linux|lib(c|m|dl|pthread|resolv)\.so\.[0-9]+ )'
-
-# Runtime stage: glibc without OpenSSL (Netsy uses Go's crypto/tls)
+# Runtime: glibc without OpenSSL (Netsy uses Go's crypto/tls)
 FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:4006ac92504be607b70de01d1f64f38288c69fcd8faa820f6d3aed266ea32ac5
 
+ARG TARGETOS
+ARG TARGETARCH
 ARG BUILD_VERSION=dev
 ARG BUILD_DATE=unknown
 ARG COMMIT_HASH=unknown
@@ -49,10 +25,9 @@ LABEL org.opencontainers.image.title="Netsy" \
       org.opencontainers.image.revision="${COMMIT_HASH}"
 
 # Copy the builder artefacts
-COPY --from=builder /workspace/bin/netsy /usr/bin/netsy
-COPY --from=builder /workspace/bin/version.txt /usr/share/netsy/version.txt
+COPY --chmod=555 bin/${TARGETOS}_${TARGETARCH}/netsy /usr/bin/netsy
+COPY bin/version.txt /usr/share/netsy/version.txt
 
-# Use distroless nonroot user (numeric so Kubernetes runAsNonRoot can verify it)
-USER 65532:65532
-
+# ocimage keeps the base image's user: distroless nonroot, 65532:65532,
+# numeric so Kubernetes runAsNonRoot can verify it.
 ENTRYPOINT ["/usr/bin/netsy"]

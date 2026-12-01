@@ -13,14 +13,18 @@ BUILDVARS_PKG=github.com/netsy-dev/netsy/internal/buildvars
 
 CURRENT := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 
+# Build metadata; set any of these in the environment to override them (as CI releases do)
 VERSION_TAG=$(shell if git diff --quiet && git diff --cached --quiet; then git describe --tags --exact-match 2>/dev/null; fi)
-BUILD_VERSION=$(if $(VERSION_TAG),$(VERSION_TAG),dev)
-BUILD_DATE=$(shell date -u '+%Y-%m-%dT%H:%M:%SZ')
-COMMIT_HASH=$(shell git rev-parse HEAD)
-COMMIT_DATE=$(shell TZ=UTC git log -1 --format=%cd --date=format-local:'%Y-%m-%dT%H:%M:%SZ')
-COMMIT_BRANCH=$(shell git rev-parse --abbrev-ref HEAD)
+BUILD_VERSION ?= $(if $(VERSION_TAG),$(VERSION_TAG),dev)
+BUILD_DATE ?= $(shell date -u '+%Y-%m-%dT%H:%M:%SZ')
+COMMIT_HASH ?= $(shell git rev-parse HEAD)
+COMMIT_DATE ?= $(shell TZ=UTC git log -1 --format=%cd --date=format-local:'%Y-%m-%dT%H:%M:%SZ')
+COMMIT_BRANCH ?= $(shell git rev-parse --abbrev-ref HEAD)
+BUILD_OUTPUT ?= $(BINDIR)/$(BINARY_NAME)
 
+OCIMAGE ?= go run github.com/podplane/ocimage@v1.0.9
 IMAGE ?= ghcr.io/netsy-dev/netsy:dev
+IMAGE_FLAGS ?=
 
 # Cross-compilation settings, defaulting OS/ARCH to the current platform
 GOOS ?= $(shell go env GOOS)
@@ -93,11 +97,11 @@ e2e: build ## Run end-to-end tests on 1-node and 3-node clusters with SeaweedFS 
 	NETSY_E2E=1 go test -count=1 -timeout 5m $(if $(V),-v) $(if $(RUN),-run '$(RUN)') ./test/e2e/
 
 build: ## Build the netsy binary
-	mkdir -p $(BINDIR)
+	mkdir -p $(BINDIR) $(dir $(BUILD_OUTPUT))
 	GOOS=$(GOOS) GOARCH=$(GOARCH) \
 	CGO_ENABLED=$(CGO_ENABLED) CC=$(CC) CXX=$(CXX) \
 	go build $(if $(BUILD_TAGS),-tags "$(BUILD_TAGS)") \
-	    -o $(BINDIR)/$(BINARY_NAME) \
+	    -o $(BUILD_OUTPUT) \
 		-trimpath \
 		-ldflags " \
 		-X $(BUILDVARS_PKG).buildVersion=$(BUILD_VERSION) \
@@ -118,14 +122,13 @@ proto: ## Generate Go files from protobuf definitions
 clean: stop ## Force-stop dev environment and remove build artifacts and temp files
 	rm -rf $(BINDIR) temp/
 
-image: ## Build container image (IMAGE=ghcr.io/netsy-dev/netsy:dev)
-	docker build --load -f images/netsy/Containerfile -t $(IMAGE) \
+image: ## Package bin/linux_{amd64,arm64}/netsy as an OCI image (IMAGE=..., IMAGE_FLAGS="--push --sbom")
+	$(OCIMAGE) build --file images/netsy/Containerfile --platform linux/amd64,linux/arm64 \
+		$(foreach tag,$(IMAGE),--tag $(tag)) \
 		--build-arg BUILD_VERSION=$(BUILD_VERSION) \
 		--build-arg BUILD_DATE=$(BUILD_DATE) \
 		--build-arg COMMIT_HASH=$(COMMIT_HASH) \
-		--build-arg COMMIT_DATE=$(COMMIT_DATE) \
-		--build-arg COMMIT_BRANCH=$(COMMIT_BRANCH) \
-		.
+		$(IMAGE_FLAGS) .
 
 ##@ Dev Environment
 define archive-logs

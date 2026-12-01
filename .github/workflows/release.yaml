@@ -19,24 +19,40 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-26.04
+    # Build in Debian 13 so release binaries and the image link the same glibc
+    # as the distroless runtime image.
+    container: golang:1.27.4-trixie@sha256:430985542100b871e108ccc00e8dcc5eef08ca14ee5825e98ebf563d8ffec4ee
     permissions:
       contents: write
+      packages: write
       id-token: write
+      attestations: write
+    env:
+      IMAGE_REPO: ghcr.io/netsy-dev/netsy
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
-      - name: Install cross-compilers
+      - name: Trust the workspace and set build metadata
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          {
+            echo "BUILD_VERSION=$RELEASE_TAG"
+            echo "BUILD_DATE=$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+            echo "COMMIT_HASH=$GITHUB_SHA"
+            echo "COMMIT_DATE=$(TZ=UTC git log -1 --format=%cd --date=format-local:'%Y-%m-%dT%H:%M:%SZ')"
+            echo "COMMIT_BRANCH=unknown"
+          } >> "$GITHUB_ENV"
+
+      - name: Install arm64 cross-compiler
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             gcc-aarch64-linux-gnu \
             libc6-dev-arm64-cross
-
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
 
       - name: Install Syft
         uses: anchore/sbom-action/download-syft@a930d0ac434e3182448fe678398ba5713717112a # v0.21.0
@@ -52,75 +68,42 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  image:
-    runs-on: ubuntu-26.04
-    needs: release
-    permissions:
-      contents: read
-      packages: write
-      id-token: write
-      attestations: write
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Build metadata
-        id: meta
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
+      - name: Build image binaries
         run: |
-          {
-            echo "build_date=$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-            echo "commit_date=$(TZ=UTC git log -1 --format=%cd --date=format-local:'%Y-%m-%dT%H:%M:%SZ')"
-            echo "tags<<EOF"
-            echo "ghcr.io/netsy-dev/netsy:$RELEASE_TAG"
-            if [[ "$RELEASE_TAG" != *-* ]]; then
-              echo "ghcr.io/netsy-dev/netsy:latest"
-            fi
-            echo "EOF"
-          } >> "$GITHUB_OUTPUT"
+          make build GOOS=linux GOARCH=amd64 BUILD_OUTPUT=bin/linux_amd64/netsy
+          make build GOOS=linux GOARCH=arm64 CC=aarch64-linux-gnu-gcc BUILD_OUTPUT=bin/linux_arm64/netsy
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
+      # ocimage and the attestation action read registry credentials from the
+      # Docker config; there is no Docker CLI in this container to log in with.
       - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p "$HOME/.docker"
+          auth=$(printf '%s:%s' "$GHCR_USER" "$GHCR_TOKEN" | base64 -w0)
+          printf '{"auths":{"ghcr.io":{"auth":"%s"}}}' "$auth" > "$HOME/.docker/config.json"
 
       - name: Build and push container image
-        id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: images/netsy/Containerfile
-          platforms: linux/amd64,linux/arm64
-          push: true
-          sbom: true
-          tags: ${{ steps.meta.outputs.tags }}
-          build-args: |
-            BUILD_VERSION=${{ github.ref_name }}
-            BUILD_DATE=${{ steps.meta.outputs.build_date }}
-            COMMIT_HASH=${{ github.sha }}
-            COMMIT_DATE=${{ steps.meta.outputs.commit_date }}
-            COMMIT_BRANCH=unknown
-
-      - name: Install cosign
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        id: image
+        run: |
+          tags="$IMAGE_REPO:$BUILD_VERSION"
+          if [[ "$BUILD_VERSION" != *-* ]]; then
+            tags="$tags $IMAGE_REPO:latest"
+          fi
+          make image IMAGE="$tags" IMAGE_FLAGS="--push --sbom"
+          digest=$(go run github.com/google/go-containerregistry/cmd/crane@v0.22.1 digest "$IMAGE_REPO:$BUILD_VERSION")
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+        shell: bash
 
       - name: Sign container image
         env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-        run: cosign sign --yes "ghcr.io/netsy-dev/netsy@${DIGEST}"
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: cosign sign --yes "$IMAGE_REPO@$DIGEST"
 
       - name: Attest container image provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-name: ghcr.io/netsy-dev/netsy
-          subject-digest: ${{ steps.build.outputs.digest }}
+          subject-name: ${{ env.IMAGE_REPO }}
+          subject-digest: ${{ steps.image.outputs.digest }}
           push-to-registry: true

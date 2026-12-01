@@ -35,9 +35,21 @@ jobs:
 
   image:
     runs-on: ubuntu-26.04
+    # Build in Debian 13 so the binaries link the same glibc as the runtime image.
+    container: golang:1.27.4-trixie@sha256:430985542100b871e108ccc00e8dcc5eef08ca14ee5825e98ebf563d8ffec4ee
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build image binaries
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          apt-get update
+          apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          make build GOOS=linux GOARCH=amd64 BUILD_OUTPUT=bin/linux_amd64/netsy
+          make build GOOS=linux GOARCH=arm64 CC=aarch64-linux-gnu-gcc BUILD_OUTPUT=bin/linux_arm64/netsy
+      - name: Check the binary runs and needs only libc
+        run: |
+          bin/linux_amd64/netsy --version --verbose
+          ldd bin/linux_amd64/netsy
+          ! ldd bin/linux_amd64/netsy | grep -v -E 'linux-vdso|ld-linux|libc\.so'
       - name: Build image
         run: make image IMAGE=netsy:ci
-      - name: Smoke test image
-        run: docker run --rm netsy:ci --version --verbose
