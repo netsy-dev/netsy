@@ -73,15 +73,15 @@ func (db *database) PersistCompactionRevision(revision int64) error {
 // compaction revision is inclusive: old revisions at or below the compaction
 // point become unavailable, while each key's newest revision remains readable
 // for current-revision range requests. Returns the number of affected rows.
-func (db *database) ExecuteCompaction(compactionRevision int64) (int64, error) {
+func (db *database) ExecuteCompaction(compactionRevision, committedRevision int64) (int64, error) {
 	if compactionRevision <= 0 {
 		return 0, nil
 	}
 
 	// Compact records at or below the compaction revision when they are either a
-	// tombstone or have been superseded by any newer revision for the same key.
-	// Non-deleted records with no newer same-key revision are preserved so current
-	// requests can still read them after historical revisions are compacted.
+	// tombstone or have been superseded by a newer committed revision of the same key.
+	// Keep each key's latest committed value so current reads still return it after compaction.
+	// A tentative write may still be replaced by a write to a different key.
 	const query = `UPDATE records AS r
 		SET value = NULL, compacted_at = ?
 		WHERE r.revision <= ?
@@ -93,11 +93,12 @@ func (db *database) ExecuteCompaction(compactionRevision int64) (int64, error) {
 					FROM records AS newer
 					WHERE newer.key = r.key
 						AND newer.revision > r.revision
+						AND newer.revision <= ?
 				)
 			)`
 
 	compactedAt := time.Now().UTC().Format(time.RFC3339Nano)
-	result, err := db.conn.Exec(query, compactedAt, compactionRevision)
+	result, err := db.conn.Exec(query, compactedAt, min(compactionRevision, committedRevision), committedRevision)
 	if err != nil {
 		return 0, fmt.Errorf("execute compaction below revision %d: %w", compactionRevision, err)
 	}

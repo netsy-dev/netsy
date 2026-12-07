@@ -359,7 +359,7 @@ func (f *Follower) handleCompact(compactionRevision int64) error {
 
 	go func() {
 		start := time.Now()
-		affected, err := f.db.ExecuteCompaction(compactionRevision)
+		affected, err := f.db.ExecuteCompaction(compactionRevision, f.state.Committed())
 		if err != nil {
 			if f.compactionMetrics != nil {
 				f.compactionMetrics.Duration.WithLabelValues("error").Observe(time.Since(start).Seconds())

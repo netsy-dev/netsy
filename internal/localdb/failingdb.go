@@ -56,8 +56,8 @@ func (f *FailingDB) DeriveCompactionRevision() (int64, error) {
 func (f *FailingDB) PersistCompactionRevision(revision int64) error {
 	return f.inner.PersistCompactionRevision(revision)
 }
-func (f *FailingDB) ExecuteCompaction(compactionRevision int64) (int64, error) {
-	return f.inner.ExecuteCompaction(compactionRevision)
+func (f *FailingDB) ExecuteCompaction(compactionRevision, committedRevision int64) (int64, error) {
+	return f.inner.ExecuteCompaction(compactionRevision, committedRevision)
 }
 func (f *FailingDB) Size() (int64, error)      { return f.inner.Size() }
 func (f *FailingDB) SizeInUse() (int64, error) { return f.inner.SizeInUse() }

@@ -155,7 +155,11 @@ func TestReplicateTentativeRecordKeepsCompaction(t *testing.T) {
 	first := &proto.Record{Revision: 1, Key: []byte("key"), Created: true, Version: 1, CreateRevision: 1, LeaderId: "leader-1", Value: []byte("v1")}
 	insertReplicated(t, db, first)
 	insertReplicated(t, db, &proto.Record{Revision: 2, Key: []byte("key"), Version: 2, CreateRevision: 1, PrevRevision: 1, LeaderId: "leader-1", Value: []byte("v2")})
-	if _, err := db.ExecuteCompaction(2); err != nil {
+	// Revision 2 can only supersede revision 1 once it commits.
+	if n, err := db.ExecuteCompaction(1, 1); err != nil || n != 0 {
+		t.Fatalf("compaction with tentative revision 2 affected %d rows, want 0; err = %v", n, err)
+	}
+	if _, err := db.ExecuteCompaction(1, 2); err != nil {
 		t.Fatal(err)
 	}
 

@@ -424,7 +424,8 @@ func TestExecuteCompaction(t *testing.T) {
 				}
 			}
 
-			affected, err := db.ExecuteCompaction(tt.compactionRevision)
+			committed := tt.records[len(tt.records)-1].Revision
+			affected, err := db.ExecuteCompaction(tt.compactionRevision, committed)
 			if err != nil {
 				t.Fatalf("ExecuteCompaction(%d) error = %v", tt.compactionRevision, err)
 			}
@@ -464,7 +465,7 @@ func TestExecuteCompaction(t *testing.T) {
 			}
 
 			// Running again should be idempotent (0 affected).
-			affected, err = db.ExecuteCompaction(tt.compactionRevision)
+			affected, err = db.ExecuteCompaction(tt.compactionRevision, committed)
 			if err != nil {
 				t.Fatalf("ExecuteCompaction(%d) second call error = %v", tt.compactionRevision, err)
 			}

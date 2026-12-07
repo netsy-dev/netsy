@@ -212,7 +212,7 @@ func (s *Server) runCompactionProtocol(ctx context.Context, registrations []disc
 // reads are safe without additional locking.
 func (s *Server) executeCompaction(compactionRevision int64) {
 	start := time.Now()
-	affected, err := s.db.ExecuteCompaction(compactionRevision)
+	affected, err := s.db.ExecuteCompaction(compactionRevision, s.state.Committed())
 	if err != nil {
 		if s.compactionMetrics != nil {
 			s.compactionMetrics.Duration.WithLabelValues("error").Observe(time.Since(start).Seconds())
