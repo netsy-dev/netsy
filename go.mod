@@ -13,7 +13,7 @@ require (
 	github.com/johannesboyne/gofakes3 v1.3.0
 	github.com/klauspost/compress v1.20.5
 	github.com/mattn/go-sqlite3 v1.14.53
-	github.com/podplane/s3lect v1.0.3
+	github.com/podplane/s3lect v1.1.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/spf13/afero v1.15.0
 	github.com/spf13/cobra v1.10.2
