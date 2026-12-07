@@ -385,6 +385,7 @@ func NewRootCmd() *cobra.Command {
 				jitterWaitThenExit(filteredLogger)
 			}
 			electorPeerAddr = reg.PeerAdvertiseAddress
+			state.SetClusterElector(nodestate.NodeInfo{NodeID: electionStatus.LeaderID, PeerAdvertiseAddr: electorPeerAddr})
 		}
 
 		// Wire local Elector server for self-elector heartbeat delivery.

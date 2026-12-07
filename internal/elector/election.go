@@ -152,18 +152,15 @@ func (r *Runner) Start(ctx context.Context) error {
 	return nil
 }
 
-// WaitForFirstElection blocks until the first election cycle completes,
-// then updates ClusterState with the current Elector. When this node is
-// the leader, it ensures the elector state is set to ElectorLeader
-// before returning — covering both the "Acquired" (fresh) and
-// "Confirmed" (stale record) s3lect paths.
+// WaitForFirstElection blocks until the first election cycle completes.
+// When this node is the leader, it ensures the elector state is set to
+// ElectorLeader before returning — covering both the "Acquired" (fresh)
+// and "Confirmed" (stale record) s3lect paths.
 func (r *Runner) WaitForFirstElection(ctx context.Context) (*s3lect.LeadershipStatus, error) {
 	status, err := r.elector.WaitForNextElection(ctx, time.Time{})
 	if err != nil {
 		return nil, err
 	}
-	r.updateClusterElector(status)
-
 	if status.IsLeader && r.state.Elector() != nodestate.ElectorLeader {
 		if err := r.onAcquireLeadership(); err != nil {
 			return nil, fmt.Errorf("acquire leadership: %w", err)
@@ -181,15 +178,6 @@ func (r *Runner) IsLeader() bool {
 // LeaderID returns the node ID of the current Elector.
 func (r *Runner) LeaderID() string {
 	return r.elector.LeaderID()
-}
-
-// LeaderAddr returns the advertise address of the current Elector.
-func (r *Runner) LeaderAddr() string {
-	status := r.elector.GetLeadershipStatus()
-	if status == nil {
-		return ""
-	}
-	return status.LeaderAddr
 }
 
 // ElectorServer returns the Elector gRPC server for registration with a
@@ -289,15 +277,4 @@ func (r *Runner) onLoseLeadership() error {
 		r.logger.Error("failed to transition elector state to follower", "error", err)
 	}
 	return nil
-}
-
-// updateClusterElector sets the Elector in ClusterState from s3lect status.
-func (r *Runner) updateClusterElector(status *s3lect.LeadershipStatus) {
-	if status == nil {
-		return
-	}
-	r.state.SetClusterElector(nodestate.NodeInfo{
-		NodeID:            status.LeaderID,
-		PeerAdvertiseAddr: status.LeaderAddr,
-	})
 }
