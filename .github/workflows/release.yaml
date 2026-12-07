@@ -17,7 +17,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Run the full CI suite against the tagged commit; nothing is published
+  # unless it passes.
+  ci:
+    uses: ./.github/workflows/ci.yaml
+    permissions:
+      contents: read
+
   release:
+    needs: ci
     runs-on: ubuntu-26.04
     # Build in Debian 13 so release binaries and the image link the same glibc
     # as the distroless runtime image.
