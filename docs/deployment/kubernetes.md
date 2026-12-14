@@ -172,6 +172,8 @@ The headless service sets `publishNotReadyAddresses: true` so that DNS records a
 | `serviceAccount.create` | `true` | Create a ServiceAccount |
 | `serviceAccount.name` | — | ServiceAccount name override |
 | `serviceAccount.annotations` | `{}` | ServiceAccount annotations (e.g. IRSA, Workload Identity) |
+| `podSecurityContext` | Non-root user 65532, `fsGroup` 65532, `RuntimeDefault` seccomp | Pod security context |
+| `securityContext` | No privilege escalation, read-only root filesystem, all capabilities dropped | Container security context |
 | `extraEnv` | `[]` | Additional environment variables |
 | `podAnnotations` | `{}` | Pod annotations |
 | `podLabels` | `{}` | Pod labels |

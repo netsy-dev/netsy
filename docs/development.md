@@ -11,10 +11,12 @@ description: "How to work on and develop Netsy locally"
 Install the following tools:
 
 - [Go](https://go.dev/dl/) (see `go.mod` for required version)
-- [Air](https://github.com/air-verse/air) — live reload (`go install github.com/air-verse/air@latest`)
-- [Overmind](https://github.com/DarthSim/overmind) — process manager (`brew install overmind`)
+- [mise](https://mise.jdx.dev) — installs the non-Go tools pinned in `mise.toml`, including tmux for Overmind
 
-Run `make setup` to verify all required tools are installed.
+Run `make setup` to install the pinned tools and git hooks. Go tools, such as
+[Air](https://github.com/air-verse/air) (live reload) and
+[Overmind](https://github.com/DarthSim/overmind) (process manager), are pinned
+in `tools/go.mod` and run through `go tool -modfile=tools/go.mod`.
 
 ## Quick Start
 
@@ -108,8 +110,8 @@ Logs are written to `temp/logs/`:
 To view logs from a specific process in real-time:
 
 ```
-overmind echo netsy
-overmind echo s3
+go tool -modfile=tools/go.mod overmind echo netsy
+go tool -modfile=tools/go.mod overmind echo s3
 ```
 
 ## TLS Certificates

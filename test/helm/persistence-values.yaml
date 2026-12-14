@@ -1,0 +1,27 @@
+# Netsy <https://netsy.dev>
+# Copyright The Netsy Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# make chart renders the chart with these values: a persistent data
+# directory, resource limits, an existing service account and extra env.
+replicas: 5
+persistence:
+  enabled: true
+  size: 10Gi
+  storageClass: standard
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+serviceAccount:
+  create: false
+  name: netsy
+extraEnv:
+  - name: AWS_ACCESS_KEY_ID
+    valueFrom:
+      secretKeyRef:
+        name: aws-credentials
+        key: access-key-id

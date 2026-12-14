@@ -79,6 +79,8 @@
       },
       "additionalProperties": false
     },
+    "podSecurityContext": { "type": "object" },
+    "securityContext": { "type": "object" },
     "extraEnv": {
       "type": "array",
       "items": { "type": "object" }

@@ -20,13 +20,15 @@ jobs:
   # Run the full CI suite against the tagged commit; nothing is published
   # unless it passes.
   ci:
-    uses: ./.github/workflows/ci.yaml
+    # actionlint v1.7.12 rejects zizmor's preferred $/ syntax
+    uses: ./.github/workflows/ci.yaml # zizmor: ignore[self-repository]
     permissions:
       contents: read
 
   release:
     needs: ci
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     # Build in Debian 13 so release binaries and the image link the same glibc
     # as the distroless runtime image.
     container: golang:1.27.4-trixie@sha256:430985542100b871e108ccc00e8dcc5eef08ca14ee5825e98ebf563d8ffec4ee
@@ -38,9 +40,10 @@ jobs:
     env:
       IMAGE_REPO: ghcr.io/netsy-dev/netsy
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Trust the workspace and set build metadata
         env:
@@ -65,12 +68,12 @@ jobs:
             gettext-base
 
       - name: Install Syft
-        uses: anchore/sbom-action/download-syft@a930d0ac434e3182448fe678398ba5713717112a # v0.21.0
+        uses: anchore/sbom-action/download-syft@v0.21.0
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        uses: sigstore/cosign-installer@v4.1.4
 
-      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+      - uses: goreleaser/goreleaser-action@v7.3.0
         with:
           distribution: goreleaser
           version: v2.20.3
@@ -102,7 +105,7 @@ jobs:
             tags="$tags $IMAGE_REPO:latest"
           fi
           make image IMAGE="$tags" IMAGE_FLAGS="--push --sbom"
-          digest=$(go run github.com/google/go-containerregistry/cmd/crane@v0.22.1 digest "$IMAGE_REPO:$BUILD_VERSION")
+          digest=$(go tool -modfile=tools/go.mod crane digest "$IMAGE_REPO:$BUILD_VERSION")
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
         shell: bash
 
@@ -112,7 +115,7 @@ jobs:
         run: cosign sign --yes "$IMAGE_REPO@$DIGEST"
 
       - name: Attest container image provenance
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        uses: actions/attest-build-provenance@v4.2.2
         with:
           subject-name: ${{ env.IMAGE_REPO }}
           subject-digest: ${{ steps.image.outputs.digest }}

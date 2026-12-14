@@ -14,32 +14,61 @@ on:
 permissions:
   contents: read
 
+# Cancel superseded runs on pull requests, but let every push to main and
+# every release run finish
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint-and-test:
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            tools/go.sum
+      - uses: jdx/mise-action@v5.5.0
+        with:
+          version: 2026.12.7
+      - name: Install tools
+        run: make setup
+        env:
+          # gh installs the pinned actions-lock extension
+          GH_TOKEN: ${{ github.token }}
       - name: Check formatting & lint
         run: make precommit
+        env:
+          # Lets zizmor run its online audits, such as known-vulnerable actions
+          GH_TOKEN: ${{ github.token }}
+      - name: Check generated protobuf code is up to date
+        run: |
+          make proto
+          stale=$(git status --porcelain -- internal/proto)
+          if [ -n "$stale" ]; then echo "Run make proto and commit the result:"; echo "$stale"; exit 1; fi
+      - name: Lint and validate Helm chart
+        run: make chart
       - name: Test
-        run: go test -v -race -coverprofile=coverage.out ./...
-      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        run: make test
+      - uses: codecov/codecov-action@v7.1.1
         with:
           files: coverage.out
 
   image:
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     # Build in Debian 13 so the binaries link the same glibc as the runtime image.
     container: golang:1.27.4-trixie@sha256:430985542100b871e108ccc00e8dcc5eef08ca14ee5825e98ebf563d8ffec4ee
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - name: Build image binaries
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -54,3 +83,14 @@ jobs:
           ! ldd bin/linux_amd64/netsy | grep -v -E 'linux-vdso|ld-linux|libc\.so'
       - name: Build image
         run: make image IMAGE=netsy:ci
+
+  # Fails if actions.lock is missing an action, or a locked commit can't be
+  # verified upstream
+  verify-actions-lock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/gh-actions-lock@verify/v0.5.1

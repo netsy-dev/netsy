@@ -38,3 +38,4 @@ Thumbs.db
 .idea/
 .env
 !/.env
+coverage.out

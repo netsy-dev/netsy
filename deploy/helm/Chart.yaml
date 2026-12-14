@@ -8,6 +8,7 @@ description: An etcd-compatible key-value store backed by object storage
 type: application
 version: 0.1.0
 appVersion: "0.0.0"
+kubeVersion: ">=1.26.0-0"
 home: https://netsy.dev
 sources:
   - https://github.com/netsy-dev/netsy

@@ -31,10 +31,20 @@ spec:
         {{- end }}
     spec:
       serviceAccountName: {{ include "netsy.serviceAccountName" . }}
+      # Netsy doesn't call the Kubernetes API.
+      automountServiceAccountToken: false
+      {{- with .Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       containers:
         - name: netsy
           image: {{ include "netsy.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with .Values.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           env:
             - name: POD_NAME
               valueFrom:
@@ -111,6 +121,8 @@ spec:
               readOnly: true
             - name: data
               mountPath: /var/lib/netsy
+            - name: tmp
+              mountPath: /tmp
           {{- with .Values.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
@@ -150,6 +162,9 @@ spec:
               csi.cert-manager.io/renew-before: {{ .Values.tls.renewBefore | quote }}
               csi.cert-manager.io/certificate-file: peer.crt
               csi.cert-manager.io/privatekey-file: peer.key
+        # Writable /tmp, as the root filesystem is read-only
+        - name: tmp
+          emptyDir: {}
         {{- if not .Values.persistence.enabled }}
         - name: data
           emptyDir: {}

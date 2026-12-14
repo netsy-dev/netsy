@@ -83,6 +83,24 @@ serviceAccount:
   name: ""
   annotations: {}
 
+# Pod security context. Netsy runs as the image's distroless nonroot user.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  # Lets Netsy write to a PersistentVolume for its data directory.
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+# Container security context. Netsy writes only to its data directory, the
+# server token directory and /tmp, which are all volumes.
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+
 # Additional environment variables (e.g. AWS credentials, NETSY_DEBUG).
 extraEnv: []
   # - name: AWS_ACCESS_KEY_ID

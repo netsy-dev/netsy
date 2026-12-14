@@ -1,0 +1,7 @@
+# Netsy <https://netsy.dev>
+# Copyright The Netsy Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Every change needs a maintainer's approval. GitHub applies only the last
+# matching rule, so any rule added below must also include this team.
+* @netsy-dev/maintainers
