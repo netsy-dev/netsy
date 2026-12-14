@@ -44,4 +44,5 @@ NETSY_TLS_SERVER_KEY=/etc/netsy/certs/server.key
 NETSY_TLS_CLIENT_CERT=/etc/netsy/certs/peer.crt
 NETSY_TLS_CLIENT_KEY=/etc/netsy/certs/peer.key
 NETSY_DATA_DIR=/var/lib/netsy
+NETSY_SERVER_TOKEN_PATH=/var/lib/netsy/server-token
 ```

@@ -8,31 +8,26 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
-	"time"
 )
 
-// splitBrainWindow is the minimum time that must pass after a handoff
-// before the previous Elector is allowed to push again. If the
-// previous Elector returns within this window it indicates two
-// concurrent Electors rather than a normal re-election.
-const splitBrainWindow = 30 * time.Second
-
-// ElectorGuard detects potential split-brain scenarios where two
-// Electors are concurrently pushing cluster state to the same Node.
+// ElectorGuard rejects cluster state pushes from Electors that have been
+// replaced, using the s3lect leadership term carried in each push.
 //
-// Detection works by tracking the current and previous Elector IDs
-// along with the timestamp of the most recent handoff. If the
-// previous Elector pushes again within splitBrainWindow of being
-// superseded, the guard rejects the push and logs a split-brain
-// error. After the window elapses, the same sequence (A → B → A) is
-// treated as a normal re-election.
+// Every s3lect claim of the Elector lockfile gets a higher term than the
+// last, and only one Node can hold each term. A push with a lower term
+// than the highest seen comes from an Elector that was paused or
+// partitioned and replaced, whatever the clocks say. A push with the same
+// term from a different Node means two Nodes claim the same term, which
+// s3lect should never allow.
+//
+// Electors that don't send a term push term 0, which is accepted until a
+// push with a term arrives.
 type ElectorGuard struct {
 	logger *slog.Logger
 
-	mu              sync.Mutex
-	currentElector  string
-	previousElector string
-	handoffAt       time.Time // when currentElector superseded previousElector
+	mu      sync.Mutex
+	term    uint64 // highest term seen
+	elector string // Node ID of the Elector that pushed term
 }
 
 // NewElectorGuard creates a new split-brain guard.
@@ -40,40 +35,32 @@ func NewElectorGuard(logger *slog.Logger) *ElectorGuard {
 	return &ElectorGuard{logger: logger}
 }
 
-// Check validates that the given elector node ID is consistent with
-// the expected single-Elector model. If the previous Elector pushes
-// again within splitBrainWindow of being superseded, it indicates two
-// concurrent Electors and the push is rejected. After the window
-// elapses, the returning Elector is accepted as a normal re-election.
-func (g *ElectorGuard) Check(electorNodeID string) error {
+// Check accepts a push from electorNodeID with the given term, or returns
+// an error if a newer Elector has already pushed.
+func (g *ElectorGuard) Check(electorNodeID string, term uint64) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	// First push or same elector — nothing to detect.
-	if g.currentElector == "" || g.currentElector == electorNodeID {
-		g.currentElector = electorNodeID
-		return nil
-	}
-
-	// A different elector is pushing. Check if the previous elector
-	// has come back within the split-brain window.
-	if electorNodeID == g.previousElector && time.Since(g.handoffAt) < splitBrainWindow {
-		g.logger.Error("potential elector split-brain detected: previous elector is still active",
-			"current", g.currentElector,
+	if term < g.term || (term == g.term && term != 0 && electorNodeID != g.elector) {
+		g.logger.Error("rejected cluster state push from a replaced elector",
+			"current", g.elector,
+			"current_term", g.term,
 			"rejected", electorNodeID,
-			"handoff_age", time.Since(g.handoffAt).Round(time.Millisecond),
+			"rejected_term", term,
 		)
-		return fmt.Errorf("split-brain: elector %s was superseded by %s %s ago but is still pushing",
-			electorNodeID, g.currentElector, time.Since(g.handoffAt).Round(time.Millisecond))
+		return fmt.Errorf("elector %s pushed term %d, but elector %s already pushed term %d",
+			electorNodeID, term, g.elector, g.term)
 	}
 
-	g.logger.Info("elector changed",
-		"previous", g.currentElector,
-		"new", electorNodeID,
-	)
-
-	g.previousElector = g.currentElector
-	g.currentElector = electorNodeID
-	g.handoffAt = time.Now()
+	if electorNodeID != g.elector || term != g.term {
+		g.logger.Info("elector changed",
+			"previous", g.elector,
+			"previous_term", g.term,
+			"new", electorNodeID,
+			"new_term", term,
+		)
+	}
+	g.term = term
+	g.elector = electorNodeID
 	return nil
 }

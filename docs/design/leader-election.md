@@ -124,7 +124,7 @@ This approach is taken to propagate Cluster State as fast as possible.
 
 - The current Elector is immediately pushed to each Node, rather than waiting on each Node to discover who the new Elector is using s3lect.
 
-- Each Node can detect if there's a bug resulting in Elector split-brain because it will have two Electors attempting to connect concurrently and can guard against this.
+- Each push carries the Elector's s3lect leadership term, which goes up every time a Node becomes Elector. Nodes reject pushes with a lower term than they've seen, or the same term from a different Node, so an Elector that was paused and replaced can't overwrite its successor's Cluster State.
 
 - Non-Elector Nodes treat the Elector's `GetClusterState` response and `PushClusterState` updates as the authoritative mapping from the current Elector / Primary roles to dialable Peer addresses.
 

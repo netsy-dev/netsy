@@ -100,7 +100,7 @@ func (s *Server) PushClusterState(ctx context.Context, req *proto.ClusterState) 
 		return nil, status.Error(codes.InvalidArgument, "elector node_id is required")
 	}
 
-	if err := s.guard.Check(electorNodeID); err != nil {
+	if err := s.guard.Check(electorNodeID, req.GetElectorTerm()); err != nil {
 		return nil, status.Errorf(codes.FailedPrecondition, "split-brain detected: %v", err)
 	}
 
@@ -108,6 +108,7 @@ func (s *Server) PushClusterState(ctx context.Context, req *proto.ClusterState) 
 
 	s.logger.Info("received cluster state push",
 		"elector_node_id", cs.Elector.NodeID,
+		"elector_term", cs.ElectorTerm,
 		"primary_node_id", cs.Primary.NodeID,
 	)
 

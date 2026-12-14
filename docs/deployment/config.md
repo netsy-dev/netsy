@@ -51,6 +51,7 @@ Unique to each Node — identity, network addresses, TLS certificate paths, and 
 | `NETSY_TLS_CLIENT_CERT` | — | Client TLS certificate path |
 | `NETSY_TLS_CLIENT_KEY` | — | Client TLS private key path |
 | `NETSY_DATA_DIR` | `/var/lib/netsy` | Data directory path |
+| `NETSY_SERVER_TOKEN_PATH` | — | File holding this Node's Elector token, created if missing. Lets a restarted Elector reclaim leadership straight away instead of waiting out the leader timeout. Use storage no other Node can get, such as a Kubernetes `emptyDir`, not a PersistentVolume that could move to a replacement pod |
 | `NETSY_DEBUG` | `false` | Enable verbose output |
 
 ## Per-Cluster Settings (config file)

@@ -66,17 +66,20 @@ func New(
 	}
 
 	electorCfg := &s3lect.ElectorConfig{
-		LockfilePath:       lockfilePath,
-		ServerID:           cfg.NodeID,
-		ServerAddr:         cfg.AdvertiseElection,
-		FrequentInterval:   5 * time.Second,
-		InfrequentInterval: 30 * time.Second,
-		LeaderTimeout:      15 * time.Second,
-		PeerMode:           true,
-		PeerHealthPath:     "/health/leadership",
-		PeerCACert:         caCertPEM,
+		LockfilePath:        lockfilePath,
+		ServerID:            cfg.NodeID,
+		ServerTokenPath:     cfg.ServerTokenPath,
+		ServerAddr:          cfg.AdvertiseElection,
+		FrequentInterval:    5 * time.Second,
+		InfrequentInterval:  30 * time.Second,
+		LeaderTimeout:       15 * time.Second,
+		LeaderShutdownGrace: 3 * time.Second,
+		PeerMode:            true,
+		PeerHealthPath:      "/health/leadership",
+		PeerCACert:          caCertPEM,
 		OnAcquireLeadership: func(ctx context.Context) error {
-			return r.onAcquireLeadership()
+			term, _ := s3lect.LeaderTerm(ctx)
+			return r.onAcquireLeadership(term)
 		},
 		OnLoseLeadership: func(ctx context.Context) error {
 			return r.onLoseLeadership()
@@ -153,21 +156,10 @@ func (r *Runner) Start(ctx context.Context) error {
 }
 
 // WaitForFirstElection blocks until the first election cycle completes.
-// When this node is the leader, it ensures the elector state is set to
-// ElectorLeader before returning — covering both the "Acquired" (fresh)
-// and "Confirmed" (stale record) s3lect paths.
+// s3lect runs OnAcquireLeadership before it completes a cycle, so when this
+// node is the leader its elector state is already ElectorLeader.
 func (r *Runner) WaitForFirstElection(ctx context.Context) (*s3lect.LeadershipStatus, error) {
-	status, err := r.elector.WaitForNextElection(ctx, time.Time{})
-	if err != nil {
-		return nil, err
-	}
-	if status.IsLeader && r.state.Elector() != nodestate.ElectorLeader {
-		if err := r.onAcquireLeadership(); err != nil {
-			return nil, fmt.Errorf("acquire leadership: %w", err)
-		}
-	}
-
-	return status, nil
+	return r.elector.WaitForNextElection(ctx, time.Time{})
 }
 
 // IsLeader reports whether this node is currently the Elector.
@@ -234,7 +226,9 @@ func (r *Runner) Stop(ctx context.Context) {
 	}
 }
 
-func (r *Runner) onAcquireLeadership() error {
+// onAcquireLeadership takes over the Elector role. term is the s3lect
+// leadership term, which Nodes use to reject pushes from older Electors.
+func (r *Runner) onAcquireLeadership(term uint64) error {
 	if r.state.Elector() == nodestate.ElectorLeader {
 		return nil
 	}
@@ -246,7 +240,7 @@ func (r *Runner) onAcquireLeadership() error {
 	r.state.SetClusterElector(nodestate.NodeInfo{
 		NodeID:            r.nodeID,
 		PeerAdvertiseAddr: r.peerAddr,
-	})
+	}, term)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	r.leaderCancel = cancel
@@ -264,6 +258,9 @@ func (r *Runner) onAcquireLeadership() error {
 	return nil
 }
 
+// onLoseLeadership gives up the Elector role. It must return quickly:
+// docs/deployment/operations.md relies on it returning at once, so that
+// nearly all of the 8-second handover gap absorbs clock skew.
 func (r *Runner) onLoseLeadership() error {
 	r.logger.Info("lost elector leadership")
 	if r.leaderCancel != nil {

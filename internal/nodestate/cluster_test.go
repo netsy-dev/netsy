@@ -45,11 +45,14 @@ func TestSetClusterElector(t *testing.T) {
 		Primary: NodeInfo{NodeID: "node-b", PeerAdvertiseAddr: "10.0.0.2:2381"},
 	})
 
-	s.SetClusterElector(NodeInfo{NodeID: "node-c", PeerAdvertiseAddr: "10.0.0.3:2381"})
+	s.SetClusterElector(NodeInfo{NodeID: "node-c", PeerAdvertiseAddr: "10.0.0.3:2381"}, 7)
 
 	cs := s.ClusterState()
 	if cs.Elector.NodeID != "node-c" {
 		t.Fatalf("elector node_id = %q, want %q", cs.Elector.NodeID, "node-c")
+	}
+	if cs.ElectorTerm != 7 {
+		t.Fatalf("elector term = %d, want 7", cs.ElectorTerm)
 	}
 	if cs.Primary.NodeID != "node-b" {
 		t.Fatalf("primary should be unchanged, got %q", cs.Primary.NodeID)

@@ -11,10 +11,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials/stscreds"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -177,7 +179,7 @@ func (p *s3Provider) PutIfMatch(ctx context.Context, key string, data []byte, et
 
 	_, err := p.client.PutObject(ctx, input)
 	if err != nil {
-		if strings.Contains(err.Error(), "PreconditionFailed") || strings.Contains(err.Error(), "412") {
+		if isPreconditionFailed(err) {
 			return ErrPrecondition
 		}
 		return fmt.Errorf("failed to upload to S3: %w", err)
@@ -185,6 +187,13 @@ func (p *s3Provider) PutIfMatch(ctx context.Context, key string, data []byte, et
 
 	p.logger.Debug("conditional object uploaded to S3", "key", key, "bucket", bucketName)
 	return nil
+}
+
+// isPreconditionFailed reports whether a conditional S3 write failed
+// because its If-Match or If-None-Match condition wasn't met.
+func isPreconditionFailed(err error) bool {
+	var re *awshttp.ResponseError
+	return errors.As(err, &re) && re.HTTPStatusCode() == http.StatusPreconditionFailed
 }
 
 // GetStream retrieves an object as a stream.
@@ -250,7 +259,7 @@ func (p *s3Provider) PutStreamIfMatch(ctx context.Context, key string, r io.Read
 
 	_, err := p.client.PutObject(ctx, input)
 	if err != nil {
-		if strings.Contains(err.Error(), "PreconditionFailed") || strings.Contains(err.Error(), "412") {
+		if isPreconditionFailed(err) {
 			return ErrPrecondition
 		}
 		return fmt.Errorf("failed to upload to S3: %w", err)

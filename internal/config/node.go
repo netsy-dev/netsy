@@ -27,6 +27,7 @@ type NodeConfig struct {
 	TLSClientCert     string // NETSY_TLS_CLIENT_CERT
 	TLSClientKey      string // NETSY_TLS_CLIENT_KEY
 	DataDir           string // NETSY_DATA_DIR (default /var/lib/netsy)
+	ServerTokenPath   string // NETSY_SERVER_TOKEN_PATH
 	Verbose           bool   // NETSY_DEBUG
 }
 
@@ -48,6 +49,7 @@ func LoadNodeConfig() NodeConfig {
 		TLSClientCert:     envOrDefault("NETSY_TLS_CLIENT_CERT", ""),
 		TLSClientKey:      envOrDefault("NETSY_TLS_CLIENT_KEY", ""),
 		DataDir:           envOrDefault("NETSY_DATA_DIR", "/var/lib/netsy"),
+		ServerTokenPath:   envOrDefault("NETSY_SERVER_TOKEN_PATH", ""),
 		Verbose:           envOrDefault("NETSY_DEBUG", "false") == "true",
 	}
 
@@ -58,6 +60,7 @@ func LoadNodeConfig() NodeConfig {
 	n.TLSClientCert = resolvePath(n.TLSClientCert)
 	n.TLSClientKey = resolvePath(n.TLSClientKey)
 	n.DataDir = resolvePath(n.DataDir)
+	n.ServerTokenPath = resolvePath(n.ServerTokenPath)
 
 	return n
 }

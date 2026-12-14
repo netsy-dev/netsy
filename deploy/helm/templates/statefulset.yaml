@@ -70,6 +70,8 @@ spec:
               value: "$(POD_NAME).{{ $fullname }}.{{ .Release.Namespace }}.svc.cluster.local:8443"
             - name: NETSY_DATA_DIR
               value: /var/lib/netsy
+            - name: NETSY_SERVER_TOKEN_PATH
+              value: /run/netsy/server-token
             - name: NETSY_TLS_CA_CERT
               value: /etc/netsy/certs/ca.crt
             - name: NETSY_TLS_SERVER_CERT
@@ -121,6 +123,8 @@ spec:
               readOnly: true
             - name: data
               mountPath: /var/lib/netsy
+            - name: run
+              mountPath: /run/netsy
             - name: tmp
               mountPath: /tmp
           {{- with .Values.resources }}
@@ -162,6 +166,12 @@ spec:
               csi.cert-manager.io/renew-before: {{ .Values.tls.renewBefore | quote }}
               csi.cert-manager.io/certificate-file: peer.crt
               csi.cert-manager.io/privatekey-file: peer.key
+        # Holds the s3lect server token. It survives container restarts, so a
+        # restarted Elector reclaims its record straight away, but not pod
+        # replacement, unlike a PersistentVolume that could reach a new pod
+        # while the old one still leads.
+        - name: run
+          emptyDir: {}
         # Writable /tmp, as the root filesystem is read-only
         - name: tmp
           emptyDir: {}

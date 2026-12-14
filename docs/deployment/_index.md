@@ -13,3 +13,4 @@ description: "Deploying and running Netsy"
 - [AWS](aws.md) – How to run Netsy on AWS
 - [Google Cloud](gcp.md) – How to run Netsy on Google Cloud
 - [Nstance](nstance.md) – Deploying Netsy to auto-scaled VMs using Nstance
+- [Operations](operations.md) – Running a Netsy cluster with its guarantees and assumptions
