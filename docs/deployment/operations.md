@@ -18,6 +18,16 @@ Synchronized clocks are normally within milliseconds of each other, so this only
 
 Clock drift can't give two Nodes the Elector role at once. Nodes reject cluster state from any Elector older than the newest they've seen, however far clocks drift.
 
+## Health Checks
+
+Each Node serves etcd-compatible health endpoints, unencrypted, on `NETSY_BIND_HEALTH` (`:8080` by default):
+
+- `/livez` passes while the Node can read its local database. Use it for liveness probes and auto-scaling group health checks.
+- `/readyz` also needs the Node to be Healthy and the cluster to have a Primary. Use it to decide whether a Node gets client traffic.
+- `/health` returns etcd's JSON and fails like `/readyz`. `/health?serializable=true` skips the Primary check, like `/livez`.
+
+Add `?verbose` to `/livez` or `/readyz` to list each check, or `?exclude=<check>` to skip one. Don't point liveness or instance health checks at `/readyz` or plain `/health`: every Node fails them while the cluster elects a new Primary, so all of them would be restarted at once.
+
 ## Never Delete the Elector Lockfile
 
 Don't delete `leader/elector.json` in the bucket (under `key_prefix`, if one is set) while the cluster is running.

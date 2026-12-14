@@ -74,7 +74,8 @@ go tool -modfile=tools/go.mod overmind echo s3
 - **Dependencies**: never add new Go module dependencies without explicit confirmation
 - **TODOs**: leave existing TODOs unless they are directly related to the current task
 - **Style**: straightforward, idiomatic Go
-- **Deprecations**: never remove or rename a config key, flag, or public API in a v1.x release. Keep the old name working, mark the Go field or function `// Deprecated: ... Removed in v2.0.0.`, return config keys from `ClusterConfig.DeprecatedSettings` so startup warns about them, and add it to the Deprecated Settings table in `docs/deployment/config.md`. That table is the removal list for v2.0.0
+- **Deprecations**: never remove or rename a config key, flag, HTTP endpoint, or public API in a v1.x release. Keep the old name working and mark it in code with `// Deprecated: ... Removed in v2.0.0.`. For config keys, also return them from `ClusterConfig.DeprecatedSettings` so startup warns about them, and add them to the Deprecated Settings table in `docs/deployment/config.md`
+- **Major releases**: when preparing the next major release, remove everything marked deprecated: search the code and docs for `Deprecated` and remove each item, its docs, and its Deprecated Settings table row
 
 ## Directory Structure
 
@@ -112,7 +113,7 @@ internal/
 ├── datastore/           # Object storage chunk and snapshot management
 ├── discovery/           # Node registration and member ID mapping in object storage
 ├── elector/             # s3lect leader election, Elector gRPC service, Primary election
-├── healthserver/        # HTTP /health endpoint driven by Health State
+├── healthserver/        # etcd-compatible HTTP /health, /livez and /readyz endpoints
 ├── heartbeat/           # Outbound heartbeat sender to Elector and Primary
 ├── localdb/             # SQLite database operations, schema, and migrations
 ├── mtls/                # Mutual TLS configuration, certificate validation, and identity extraction

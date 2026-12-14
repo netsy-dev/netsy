@@ -271,6 +271,7 @@ func NewRootCmd() *cobra.Command {
 			jitterWaitThenExit(filteredLogger)
 		}
 		filteredLogger.Info("local_db_initialized", "path", fmt.Sprintf("%s/db.sqlite3", c.DataDir))
+		healthSrv.SetDatabase(db)
 
 		// Construct the snapshot worker early so the Primary server can hold a
 		// stable reference to it during bootstrap and later role transitions.
