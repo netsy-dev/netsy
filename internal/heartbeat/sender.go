@@ -152,7 +152,7 @@ func (s *Sender) sendHeartbeats(ctx context.Context) {
 	go func() { defer wg.Done(); electorOK = s.sendToElector(ctx) }()
 	go func() { defer wg.Done(); primaryOK = s.sendToPrimaryIfNeeded(ctx) }()
 	wg.Wait()
-	s.recoverIfCaughtUp(ctx, electorOK && primaryOK)
+	s.recoverIfCaughtUp(ctx, electorOK, primaryOK)
 }
 
 // sendToElector sends one heartbeat to the current Elector, retrying once
@@ -325,15 +325,30 @@ func (s *Sender) degradeSelf(reason string, cause error) {
 
 // recoverIfCaughtUp degrades a Healthy Replica that has stayed behind a
 // remote Primary for followLagCadences, and returns a Degraded Replica to
-// Healthy once it is caught up and heartbeatsOK reports that every heartbeat
-// this cadence was delivered, so the cause of a heartbeat-based
-// self-degradation has cleared. A Primary is never changed here because it
-// drains and restarts when it degrades.
-func (s *Sender) recoverIfCaughtUp(ctx context.Context, heartbeatsOK bool) {
+// Healthy once it is caught up and both heartbeats this cadence were
+// delivered, so the cause of a heartbeat-based self-degradation has cleared.
+// A Primary is never changed here because it drains and restarts when it
+// degrades.
+//
+// With no Primary there is nothing to catch up with, so a Degraded Replica
+// recovers once its Elector heartbeat is delivered. Otherwise, losing the
+// Node that was both Elector and Primary would leave every survivor
+// Degraded, and Primary election, which only considers Healthy Nodes, could
+// never pick one. A Replica that is behind still can't become Primary over
+// one with newer data, as election picks the highest revision among the
+// Nodes it contacts.
+func (s *Sender) recoverIfCaughtUp(ctx context.Context, electorOK, primaryOK bool) {
 	caughtUp := s.caughtUp.Load()
 	primary := s.state.ClusterState().Primary.NodeID
-	if caughtUp == nil || ctx.Err() != nil || s.state.Primary() != nodestate.PrimaryReplica || primary == "" || primary == s.nodeID {
+	if caughtUp == nil || ctx.Err() != nil || s.state.Primary() != nodestate.PrimaryReplica || primary == s.nodeID {
 		s.behindCadences = 0
+		return
+	}
+	if primary == "" {
+		s.behindCadences = 0
+		if electorOK && s.state.Health() == nodestate.HealthDegraded {
+			s.recover("replica recovered to healthy with no primary")
+		}
 		return
 	}
 	if !(*caughtUp)() {
@@ -344,12 +359,16 @@ func (s *Sender) recoverIfCaughtUp(ctx context.Context, heartbeatsOK bool) {
 		return
 	}
 	s.behindCadences = 0
-	if !heartbeatsOK || s.state.Health() != nodestate.HealthDegraded {
-		return
+	if electorOK && primaryOK && s.state.Health() == nodestate.HealthDegraded {
+		s.recover("replica recovered to healthy")
 	}
+}
+
+// recover returns a Degraded Replica to Healthy and logs msg.
+func (s *Sender) recover(msg string) {
 	if err := s.state.SetHealth(nodestate.HealthHealthy); err != nil {
 		s.logger.Warn("failed to recover replica to healthy", "error", err)
 		return
 	}
-	s.logger.Info("replica recovered to healthy")
+	s.logger.Info(msg)
 }

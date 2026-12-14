@@ -229,20 +229,28 @@ func TestDegradeSelfSkipsCallbackForReplica(t *testing.T) {
 }
 
 // TestRecoverIfCaughtUp verifies that a self-degraded Replica returns to
-// Healthy only when recovery is enabled, it is caught up, and it is not the
-// Primary.
+// Healthy only when recovery is enabled, it is not the Primary, and either
+// it is caught up with a Primary it can reach, or there is no Primary and
+// it can reach the Elector.
 func TestRecoverIfCaughtUp(t *testing.T) {
 	tests := []struct {
-		name       string
-		enable     bool
-		caughtUp   bool
-		primary    bool
-		wantHealth nodestate.HealthState
+		name        string
+		enable      bool
+		caughtUp    bool
+		primary     bool
+		noPrimary   bool
+		electorDown bool
+		primaryDown bool
+		wantHealth  nodestate.HealthState
 	}{
 		{name: "caught up replica recovers", enable: true, caughtUp: true, wantHealth: nodestate.HealthHealthy},
 		{name: "replica still missing records", enable: true, caughtUp: false, wantHealth: nodestate.HealthDegraded},
 		{name: "recovery not enabled during loading", enable: false, caughtUp: true, wantHealth: nodestate.HealthDegraded},
 		{name: "primary does not recover", enable: true, caughtUp: true, primary: true, wantHealth: nodestate.HealthDegraded},
+		{name: "primary heartbeat failed", enable: true, caughtUp: true, primaryDown: true, wantHealth: nodestate.HealthDegraded},
+		{name: "no primary and elector reachable", enable: true, noPrimary: true, primaryDown: true, wantHealth: nodestate.HealthHealthy},
+		{name: "no primary and elector unreachable", enable: true, noPrimary: true, electorDown: true, primaryDown: true, wantHealth: nodestate.HealthDegraded},
+		{name: "no primary during loading", enable: false, noPrimary: true, wantHealth: nodestate.HealthDegraded},
 	}
 
 	for _, tt := range tests {
@@ -256,14 +264,18 @@ func TestRecoverIfCaughtUp(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			state.SetClusterState(nodestate.ClusterState{Primary: nodestate.NodeInfo{NodeID: "other-node"}})
+			primaryID := "other-node"
+			if tt.noPrimary {
+				primaryID = ""
+			}
+			state.SetClusterState(nodestate.ClusterState{Primary: nodestate.NodeInfo{NodeID: primaryID}})
 			s := newTestSender("test-node", state)
 			s.degradeSelf("primary heartbeat failed after retry", nil)
 			if tt.enable {
 				s.EnableRecovery(func() bool { return tt.caughtUp })
 			}
 
-			s.recoverIfCaughtUp(context.Background(), true)
+			s.recoverIfCaughtUp(context.Background(), !tt.electorDown, !tt.primaryDown)
 
 			if got := state.Health(); got != tt.wantHealth {
 				t.Fatalf("Health() = %s, want %s", got, tt.wantHealth)
@@ -321,12 +333,12 @@ func TestApplyFollowHealthDegradesLaggingReplica(t *testing.T) {
 			s.EnableRecovery(func() bool { return false })
 
 			for range followLagCadences - 1 {
-				s.recoverIfCaughtUp(context.Background(), true)
+				s.recoverIfCaughtUp(context.Background(), true, true)
 			}
 			if got := state.Health(); got != nodestate.HealthHealthy {
 				t.Fatalf("Health() = %s before the grace period ended, want %s", got, nodestate.HealthHealthy)
 			}
-			s.recoverIfCaughtUp(context.Background(), true)
+			s.recoverIfCaughtUp(context.Background(), true, true)
 			if got := state.Health(); got != tt.wantHealth {
 				t.Fatalf("Health() = %s, want %s", got, tt.wantHealth)
 			}

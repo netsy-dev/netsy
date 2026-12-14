@@ -120,6 +120,22 @@ Example: 3-node cluster, Primary A sends revision 57 to B and C. B commits revis
 
 ---
 
+## Scenario 9: Node That Is Both Elector and Primary Crashes
+
+The Node holding both the Elector and Primary roles crashes, as the first Node to start usually holds both. The surviving Replicas' heartbeats to the Elector fail, so they self-degrade within one heartbeat cadence.
+
+Another Node takes over as Elector once the old Elector record times out (about 23 seconds after its last renewal with Netsy's settings), with a higher term. With no Primary to catch up with, each surviving Replica returns to Healthy as soon as its heartbeat to the new Elector succeeds. The Elector then checks the previous Primary, waits `elector.primary_prior_timeout` for it, and elects as in Scenario 1. Writes are unavailable from the crash until the new Primary is active, and `/readyz` reports unready on every Node in that time.
+
+| | `0` (Disabled) | `-1` (Majority) | `2` (Static) |
+|---|---|---|---|
+| **3-node cluster** | All data in object storage. New Elector elects the surviving Replica with the highest revision. No data loss. | 1 surviving Replica has receipted every committed Record. Elector contacts majority (2), elects highest revision. No data loss. | Both surviving Replicas have receipted every committed Record. Elector must contact both. No data loss. |
+| **5-node cluster** | Same as above. No data loss. | 2 surviving Replicas have receipted every committed Record. Elector contacts majority (3), elects highest revision. No data loss. | 2 Replicas have receipted Records. Elector must contact all 4 surviving Replicas. No data loss. |
+| **Operator action** | None | None | None |
+
+A Replica cut off from the new Elector stays Degraded, so it can't be elected. A Replica that recovered while behind can't win over one with newer data, because election picks the highest revision among the Nodes it contacts.
+
+---
+
 ## Summary
 
 | Quorum | Safety | Availability During Failure | Operator Burden |

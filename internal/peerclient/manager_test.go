@@ -80,3 +80,24 @@ func TestApplyClusterStateSerializesPrimaryChangeCallbacks(t *testing.T) {
 		t.Fatal("primary-change callbacks overlapped")
 	}
 }
+
+// TestApplyClusterStateSwitchesNewElectorToLocalClient checks that a node
+// that has just become Elector stops using its connection to the previous
+// Elector, even though it recorded itself as Elector before the push.
+func TestApplyClusterStateSwitchesNewElectorToLocalClient(t *testing.T) {
+	t.Parallel()
+
+	state := nodestate.New(slog.Default())
+	manager := NewManager(slog.Default(), "node-b", nil, state)
+	if err := manager.ConnectElector("node-a", "127.0.0.1:1"); err != nil {
+		t.Fatal(err)
+	}
+
+	self := nodestate.NodeInfo{NodeID: "node-b", PeerAdvertiseAddr: "127.0.0.1:2"}
+	state.SetClusterElector(self, 2)
+	manager.ApplyClusterState(context.Background(), nodestate.ClusterState{Elector: self, ElectorTerm: 2})
+
+	if _, ok := manager.ElectorClient().(*localElectorClient); !ok {
+		t.Fatalf("ElectorClient() = %T, want the local Elector client", manager.ElectorClient())
+	}
+}

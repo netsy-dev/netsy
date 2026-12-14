@@ -112,10 +112,11 @@ func (m *Manager) ApplyClusterState(ctx context.Context, cs nodestate.ClusterSta
 		}
 	}
 
-	// Update Elector connection if changed.
-	if cs.Elector.PeerAdvertiseAddr != old.Elector.PeerAdvertiseAddr {
-		m.updateElector(cs.Elector)
-	}
+	// Update the Elector connection if it no longer matches. Compare with
+	// the connection itself, not the old state: a node that has just become
+	// Elector has already recorded itself in the state, but is still
+	// connected to the previous Elector.
+	m.updateElector(cs.Elector)
 
 	// Update Primary connection if changed.
 	if cs.Primary.PeerAdvertiseAddr != old.Primary.PeerAdvertiseAddr || cs.Primary.NodeID != old.Primary.NodeID {
