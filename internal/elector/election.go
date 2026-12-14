@@ -155,11 +155,28 @@ func (r *Runner) Start(ctx context.Context) error {
 	return nil
 }
 
-// WaitForFirstElection blocks until the first election cycle completes.
-// s3lect runs OnAcquireLeadership before it completes a cycle, so when this
-// node is the leader its elector state is already ElectorLeader.
+// WaitForFirstElection blocks until an election cycle shows who the
+// Elector is: this node, or another node. s3lect runs OnAcquireLeadership
+// before it completes a cycle, so when this node is the leader its elector
+// state is already ElectorLeader.
+//
+// After a restart without a server token, the lockfile can still name this
+// node even though it isn't the leader. That record belongs to the node's
+// previous process, so keep waiting until it times out and a real Elector
+// emerges.
 func (r *Runner) WaitForFirstElection(ctx context.Context) (*s3lect.LeadershipStatus, error) {
-	return r.elector.WaitForNextElection(ctx, time.Time{})
+	var since time.Time
+	for {
+		status, err := r.elector.WaitForNextElection(ctx, since)
+		if err != nil {
+			return nil, err
+		}
+		if status.IsLeader || (status.LeaderID != "" && status.LeaderID != r.nodeID) {
+			return status, nil
+		}
+		r.logger.Info("waiting for the elector record to time out", "leader_id", status.LeaderID)
+		since = time.Now()
+	}
 }
 
 // IsLeader reports whether this node is currently the Elector.

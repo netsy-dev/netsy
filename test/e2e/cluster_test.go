@@ -48,6 +48,9 @@ type clusterOptions struct {
 	cleanupStrategy      string
 	cleanupBatchSize     int
 	cleanupBatchInterval string
+	// noServerToken leaves NETSY_SERVER_TOKEN_PATH unset, so a restarted
+	// Elector waits for its old record to time out.
+	noServerToken bool
 }
 
 // cluster is one isolated Netsy cluster: its own bucket, config, fault
@@ -447,6 +450,9 @@ func (n *node) launchLocked() {
 		"NETSY_TLS_CLIENT_CERT=" + filepath.Join(certs, id, "peer.crt"),
 		"NETSY_TLS_CLIENT_KEY=" + filepath.Join(certs, id, "peer.key"),
 	}
+	if !n.c.opts.noServerToken {
+		cmd.Env = append(cmd.Env, "NETSY_SERVER_TOKEN_PATH="+filepath.Join(n.c.dir, fmt.Sprintf("server-token-%d", n.num)))
+	}
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	if err := cmd.Start(); err != nil {
 		_ = logFile.Close()
@@ -492,6 +498,20 @@ func (n *node) stop(sig syscall.Signal) time.Duration {
 		<-exited
 	}
 	return time.Since(start)
+}
+
+// signal sends sig to the running process without stopping the node, such
+// as SIGSTOP and SIGCONT to pause and resume it.
+func (n *node) signal(sig syscall.Signal) {
+	n.c.t.Helper()
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.cmd == nil {
+		n.c.t.Fatalf("node %d is not running", n.num)
+	}
+	if err := n.cmd.Process.Signal(sig); err != nil {
+		n.c.t.Fatalf("signal node %d: %v", n.num, err)
+	}
 }
 
 // running reports whether the node has been started and not stopped.
