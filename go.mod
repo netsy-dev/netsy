@@ -15,7 +15,7 @@ require (
 	github.com/mattn/go-sqlite3 v1.14.53
 	github.com/podplane/s3lect v1.2.0
 	github.com/prometheus/client_golang v1.25.0
-	github.com/spf13/afero v1.15.0
+	github.com/spf13/afero v1.16.1
 	github.com/spf13/cobra v1.10.2
 	github.com/tailscale/hujson v0.0.0-20261128205455-cb690bbf4833
 	go.etcd.io/etcd/api/v3 v3.7.4
