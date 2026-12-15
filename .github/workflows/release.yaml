@@ -68,7 +68,7 @@ jobs:
             gettext-base
 
       - name: Install Syft
-        uses: anchore/sbom-action/download-syft@v0.21.0
+        uses: anchore/sbom-action/download-syft@v0.24.4
 
       - name: Install cosign
         uses: sigstore/cosign-installer@v4.1.4
