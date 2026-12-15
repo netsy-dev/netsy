@@ -79,9 +79,8 @@ setup: ## Install pinned tools and git hooks
 		mise exec -- gh extension install github/gh-actions-lock --pin $(GH_ACTIONS_LOCK_VERSION); \
 	}
 	@$(GOTOOL) golangci-lint version
-	@cp scripts/git-hooks/pre-commit .git/hooks/pre-commit
-	@cp scripts/git-hooks/commit-msg .git/hooks/commit-msg
-	@chmod +x .git/hooks/pre-commit .git/hooks/commit-msg
+	@ln -sf ../../scripts/git-hooks/pre-commit .git/hooks/pre-commit
+	@ln -sf ../../scripts/git-hooks/commit-msg .git/hooks/commit-msg
 	@echo "Tools and git hooks installed."
 
 ##@ Build & Test
