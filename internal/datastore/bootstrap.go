@@ -12,9 +12,9 @@ import (
 	"io"
 	"os"
 
-	"github.com/netsy-dev/netsy/internal/datafile"
-	pb "github.com/netsy-dev/netsy/internal/proto"
-	"github.com/netsy-dev/netsy/internal/storage"
+	"github.com/netsy-dev/netsy/v2/internal/datafile"
+	pb "github.com/netsy-dev/netsy/v2/internal/proto"
+	"github.com/netsy-dev/netsy/v2/internal/storage"
 )
 
 // BootstrapSnapshotKey is the fixed object storage key for an operator-provided

@@ -9,9 +9,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/netsy-dev/netsy/internal/datastore"
-	pb "github.com/netsy-dev/netsy/internal/proto"
-	"github.com/netsy-dev/netsy/internal/storage"
+	"github.com/netsy-dev/netsy/v2/internal/datastore"
+	pb "github.com/netsy-dev/netsy/v2/internal/proto"
+	"github.com/netsy-dev/netsy/v2/internal/storage"
 )
 
 // marshalSyncChunk encodes the records for one synchronous chunk write. The

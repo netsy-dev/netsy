@@ -18,8 +18,8 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
 
-	"github.com/netsy-dev/netsy/internal/nodestate"
-	"github.com/netsy-dev/netsy/internal/proto"
+	"github.com/netsy-dev/netsy/v2/internal/nodestate"
+	"github.com/netsy-dev/netsy/v2/internal/proto"
 )
 
 // replayStream lets the test pause replay while the Primary queues live updates.

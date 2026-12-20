@@ -11,9 +11,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/netsy-dev/netsy/internal/config"
-	"github.com/netsy-dev/netsy/internal/datastore"
-	"github.com/netsy-dev/netsy/internal/storage"
+	"github.com/netsy-dev/netsy/v2/internal/config"
+	"github.com/netsy-dev/netsy/v2/internal/datastore"
+	"github.com/netsy-dev/netsy/v2/internal/storage"
 )
 
 // Cleaner runs chunk cleanup independently of snapshot creation, on its

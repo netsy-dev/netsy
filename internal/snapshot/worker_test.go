@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/netsy-dev/netsy/internal/config"
-	"github.com/netsy-dev/netsy/internal/datastore"
-	"github.com/netsy-dev/netsy/internal/localdb"
-	"github.com/netsy-dev/netsy/internal/proto"
-	"github.com/netsy-dev/netsy/internal/storage"
+	"github.com/netsy-dev/netsy/v2/internal/config"
+	"github.com/netsy-dev/netsy/v2/internal/datastore"
+	"github.com/netsy-dev/netsy/v2/internal/localdb"
+	"github.com/netsy-dev/netsy/v2/internal/proto"
+	"github.com/netsy-dev/netsy/v2/internal/storage"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 

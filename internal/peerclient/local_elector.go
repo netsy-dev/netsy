@@ -11,7 +11,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/emptypb"
 
-	"github.com/netsy-dev/netsy/internal/proto"
+	"github.com/netsy-dev/netsy/v2/internal/proto"
 )
 
 // localElectorClient adapts a LocalElectorServer into a proto.ElectorClient

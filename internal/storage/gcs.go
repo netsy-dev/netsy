@@ -17,7 +17,7 @@ import (
 	"google.golang.org/api/googleapi"
 	"google.golang.org/api/iterator"
 
-	"github.com/netsy-dev/netsy/internal/config"
+	"github.com/netsy-dev/netsy/v2/internal/config"
 )
 
 // gcsProvider implements ObjectStorage for Google Cloud Storage

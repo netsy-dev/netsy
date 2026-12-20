@@ -10,7 +10,7 @@ import (
 	"fmt"
 
 	_ "github.com/mattn/go-sqlite3"
-	"github.com/netsy-dev/netsy/internal/proto"
+	"github.com/netsy-dev/netsy/v2/internal/proto"
 )
 
 type database struct {

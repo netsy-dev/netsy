@@ -8,8 +8,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/netsy-dev/netsy/internal/buildvars"
-	"github.com/netsy-dev/netsy/internal/nodestate"
+	"github.com/netsy-dev/netsy/v2/internal/buildvars"
+	"github.com/netsy-dev/netsy/v2/internal/nodestate"
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"google.golang.org/grpc/codes"

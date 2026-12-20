@@ -10,7 +10,7 @@ import (
 	"io"
 	"testing"
 
-	"github.com/netsy-dev/netsy/internal/storage"
+	"github.com/netsy-dev/netsy/v2/internal/storage"
 )
 
 // mockStorage implements storage.ObjectStorage for testing

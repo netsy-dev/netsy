@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/netsy-dev/netsy/internal/proto"
+	"github.com/netsy-dev/netsy/v2/internal/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 

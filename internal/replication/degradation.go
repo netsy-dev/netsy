@@ -4,7 +4,7 @@
 
 package replication
 
-import "github.com/netsy-dev/netsy/internal/nodestate"
+import "github.com/netsy-dev/netsy/v2/internal/nodestate"
 
 // degradeSelf transitions this Replica to Degraded once and logs the cause.
 func (f *Follower) degradeSelf(reason string, cause error) {

@@ -8,8 +8,8 @@ import (
 	"context"
 	"time"
 
-	"github.com/netsy-dev/netsy/internal/discovery"
-	"github.com/netsy-dev/netsy/internal/nodestate"
+	"github.com/netsy-dev/netsy/v2/internal/discovery"
+	"github.com/netsy-dev/netsy/v2/internal/nodestate"
 )
 
 // healthCheckInterval is how often the Elector checks node health. This

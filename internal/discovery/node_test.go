@@ -8,7 +8,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/netsy-dev/netsy/internal/storage"
+	"github.com/netsy-dev/netsy/v2/internal/storage"
 )
 
 func TestNodePath(t *testing.T) {

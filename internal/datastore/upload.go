@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/netsy-dev/netsy/internal/storage"
+	"github.com/netsy-dev/netsy/v2/internal/storage"
 )
 
 // Upload uploads a local file to object storage at the given key

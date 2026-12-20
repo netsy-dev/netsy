@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/netsy-dev/netsy/internal/nodestate"
+	"github.com/netsy-dev/netsy/v2/internal/nodestate"
 )
 
 // NodeEntry represents a registered node in the Elector's node map.

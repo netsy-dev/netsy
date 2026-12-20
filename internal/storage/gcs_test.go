@@ -13,7 +13,7 @@ import (
 	gcsstorage "cloud.google.com/go/storage"
 	"google.golang.org/api/option"
 
-	"github.com/netsy-dev/netsy/internal/config"
+	"github.com/netsy-dev/netsy/v2/internal/config"
 )
 
 // TestGCSPutIfMatchETag checks the upload condition and generation without a read.

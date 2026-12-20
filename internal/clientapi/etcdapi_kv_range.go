@@ -12,7 +12,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/netsy-dev/netsy/internal/commonapi"
+	"github.com/netsy-dev/netsy/v2/internal/commonapi"
 )
 
 // Range serves a read request limited to the committed revision. Records

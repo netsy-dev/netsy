@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/netsy-dev/netsy/internal/nodestate"
+	"github.com/netsy-dev/netsy/v2/internal/nodestate"
 )
 
 func TestApplyClusterStateSerializesPrimaryChangeCallbacks(t *testing.T) {

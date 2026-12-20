@@ -11,9 +11,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/netsy-dev/netsy/internal/localdb"
-	"github.com/netsy-dev/netsy/internal/nodestate"
-	"github.com/netsy-dev/netsy/internal/proto"
+	"github.com/netsy-dev/netsy/v2/internal/localdb"
+	"github.com/netsy-dev/netsy/v2/internal/nodestate"
+	"github.com/netsy-dev/netsy/v2/internal/proto"
 )
 
 // newTestFollowerDB creates a temporary SQLite database suitable for follower

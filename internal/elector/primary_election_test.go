@@ -13,10 +13,10 @@ import (
 
 	"github.com/podplane/s3lect"
 
-	"github.com/netsy-dev/netsy/internal/discovery"
-	"github.com/netsy-dev/netsy/internal/nodestate"
-	"github.com/netsy-dev/netsy/internal/peerclient"
-	"github.com/netsy-dev/netsy/internal/storage"
+	"github.com/netsy-dev/netsy/v2/internal/discovery"
+	"github.com/netsy-dev/netsy/v2/internal/nodestate"
+	"github.com/netsy-dev/netsy/v2/internal/peerclient"
+	"github.com/netsy-dev/netsy/v2/internal/storage"
 )
 
 type mockDB struct {

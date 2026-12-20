@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/netsy-dev/netsy/internal/config"
+	"github.com/netsy-dev/netsy/v2/internal/config"
 )
 
 // New creates an ObjectStorage provider based on config.

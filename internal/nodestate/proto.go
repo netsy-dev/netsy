@@ -5,7 +5,7 @@
 package nodestate
 
 import (
-	"github.com/netsy-dev/netsy/internal/proto"
+	"github.com/netsy-dev/netsy/v2/internal/proto"
 )
 
 // HealthFromProto converts a proto HealthState enum to the internal

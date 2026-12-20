@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/netsy-dev/netsy/internal/storage"
+	"github.com/netsy-dev/netsy/v2/internal/storage"
 )
 
 // LatestSnapshotInfo contains information about the latest snapshot

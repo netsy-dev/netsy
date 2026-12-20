@@ -12,8 +12,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/netsy-dev/netsy/internal/localdb"
-	"github.com/netsy-dev/netsy/internal/primary"
+	"github.com/netsy-dev/netsy/v2/internal/localdb"
+	"github.com/netsy-dev/netsy/v2/internal/primary"
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 )
 

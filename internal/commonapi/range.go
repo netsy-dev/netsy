@@ -9,8 +9,8 @@ import (
 	"context"
 	"math"
 
-	"github.com/netsy-dev/netsy/internal/localdb"
-	"github.com/netsy-dev/netsy/internal/proto"
+	"github.com/netsy-dev/netsy/v2/internal/localdb"
+	"github.com/netsy-dev/netsy/v2/internal/proto"
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	mvccpb "go.etcd.io/etcd/api/v3/mvccpb"
 	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"

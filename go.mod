@@ -1,4 +1,4 @@
-module github.com/netsy-dev/netsy
+module github.com/netsy-dev/netsy/v2
 
 go 1.27.4
 

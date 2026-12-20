@@ -10,9 +10,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/netsy-dev/netsy/internal/datastore"
-	"github.com/netsy-dev/netsy/internal/nodestate"
-	pb "github.com/netsy-dev/netsy/internal/proto"
+	"github.com/netsy-dev/netsy/v2/internal/datastore"
+	"github.com/netsy-dev/netsy/v2/internal/nodestate"
+	pb "github.com/netsy-dev/netsy/v2/internal/proto"
 )
 
 // runPreflight retries Primary preflight until it succeeds or the node is no

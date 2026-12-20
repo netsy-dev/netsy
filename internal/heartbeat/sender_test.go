@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/netsy-dev/netsy/internal/nodestate"
-	"github.com/netsy-dev/netsy/internal/peerclient"
-	"github.com/netsy-dev/netsy/internal/proto"
+	"github.com/netsy-dev/netsy/v2/internal/nodestate"
+	"github.com/netsy-dev/netsy/v2/internal/peerclient"
+	"github.com/netsy-dev/netsy/v2/internal/proto"
 )
 
 // stubDB implements RevisionSource for testing.

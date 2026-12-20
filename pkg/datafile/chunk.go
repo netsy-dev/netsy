@@ -9,8 +9,8 @@ import (
 	"fmt"
 	"io"
 
-	internaldatafile "github.com/netsy-dev/netsy/internal/datafile"
-	pb "github.com/netsy-dev/netsy/internal/proto"
+	internaldatafile "github.com/netsy-dev/netsy/v2/internal/datafile"
+	pb "github.com/netsy-dev/netsy/v2/internal/proto"
 )
 
 // ReadChunk reads and validates a Netsy chunk file.

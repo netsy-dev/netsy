@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/netsy-dev/netsy/internal/discovery"
-	"github.com/netsy-dev/netsy/internal/nodestate"
+	"github.com/netsy-dev/netsy/v2/internal/discovery"
+	"github.com/netsy-dev/netsy/v2/internal/nodestate"
 )
 
 // electionRetryInterval is how long the Elector waits between election

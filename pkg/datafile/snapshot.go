@@ -9,8 +9,8 @@ import (
 	"fmt"
 	"io"
 
-	internaldatafile "github.com/netsy-dev/netsy/internal/datafile"
-	pb "github.com/netsy-dev/netsy/internal/proto"
+	internaldatafile "github.com/netsy-dev/netsy/v2/internal/datafile"
+	pb "github.com/netsy-dev/netsy/v2/internal/proto"
 )
 
 // ReadSnapshot reads and validates a Netsy snapshot file.

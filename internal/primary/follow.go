@@ -14,10 +14,10 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
-	"github.com/netsy-dev/netsy/internal/localdb"
-	"github.com/netsy-dev/netsy/internal/mtls"
-	"github.com/netsy-dev/netsy/internal/nodestate"
-	"github.com/netsy-dev/netsy/internal/proto"
+	"github.com/netsy-dev/netsy/v2/internal/localdb"
+	"github.com/netsy-dev/netsy/v2/internal/mtls"
+	"github.com/netsy-dev/netsy/v2/internal/nodestate"
+	"github.com/netsy-dev/netsy/v2/internal/proto"
 )
 
 // streamBufferSize is the per-replica outbound message buffer. If a

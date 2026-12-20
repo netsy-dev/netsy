@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/netsy-dev/netsy/internal/nodestate"
-	"github.com/netsy-dev/netsy/internal/proto"
-	"github.com/netsy-dev/netsy/internal/storage"
+	"github.com/netsy-dev/netsy/v2/internal/nodestate"
+	"github.com/netsy-dev/netsy/v2/internal/proto"
+	"github.com/netsy-dev/netsy/v2/internal/storage"
 )
 
 // newTestServer builds a Primary with a granted lease and no background services.

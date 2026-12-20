@@ -17,15 +17,15 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
 
-	"github.com/netsy-dev/netsy/internal/config"
-	"github.com/netsy-dev/netsy/internal/localdb"
-	"github.com/netsy-dev/netsy/internal/metrics"
-	"github.com/netsy-dev/netsy/internal/nodestate"
-	"github.com/netsy-dev/netsy/internal/peerclient"
-	"github.com/netsy-dev/netsy/internal/proto"
-	"github.com/netsy-dev/netsy/internal/snapshot"
-	"github.com/netsy-dev/netsy/internal/storage"
-	"github.com/netsy-dev/netsy/internal/watch"
+	"github.com/netsy-dev/netsy/v2/internal/config"
+	"github.com/netsy-dev/netsy/v2/internal/localdb"
+	"github.com/netsy-dev/netsy/v2/internal/metrics"
+	"github.com/netsy-dev/netsy/v2/internal/nodestate"
+	"github.com/netsy-dev/netsy/v2/internal/peerclient"
+	"github.com/netsy-dev/netsy/v2/internal/proto"
+	"github.com/netsy-dev/netsy/v2/internal/snapshot"
+	"github.com/netsy-dev/netsy/v2/internal/storage"
+	"github.com/netsy-dev/netsy/v2/internal/watch"
 )
 
 // Server implements the Primary domain layer and the proto.PrimaryServer

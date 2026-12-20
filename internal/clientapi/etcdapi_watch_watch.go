@@ -14,7 +14,7 @@ package clientapi
 import (
 	"time"
 
-	"github.com/netsy-dev/netsy/internal/watch"
+	"github.com/netsy-dev/netsy/v2/internal/watch"
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"k8s.io/apimachinery/pkg/util/wait"
 )

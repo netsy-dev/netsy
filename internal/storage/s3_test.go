@@ -13,7 +13,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
-	"github.com/netsy-dev/netsy/internal/config"
+	"github.com/netsy-dev/netsy/v2/internal/config"
 )
 
 // TestS3PutIfMatchETag checks that the PUT response supplies the next match token.

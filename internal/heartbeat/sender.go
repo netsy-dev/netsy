@@ -11,10 +11,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/netsy-dev/netsy/internal/metrics"
-	"github.com/netsy-dev/netsy/internal/nodestate"
-	"github.com/netsy-dev/netsy/internal/peerclient"
-	"github.com/netsy-dev/netsy/internal/proto"
+	"github.com/netsy-dev/netsy/v2/internal/metrics"
+	"github.com/netsy-dev/netsy/v2/internal/nodestate"
+	"github.com/netsy-dev/netsy/v2/internal/peerclient"
+	"github.com/netsy-dev/netsy/v2/internal/proto"
 )
 
 // RevisionSource provides the latest revision for heartbeat messages.

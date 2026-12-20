@@ -14,11 +14,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/netsy-dev/netsy/internal/datafile"
-	"github.com/netsy-dev/netsy/internal/datastore"
-	"github.com/netsy-dev/netsy/internal/nodestate"
-	"github.com/netsy-dev/netsy/internal/proto"
-	"github.com/netsy-dev/netsy/internal/storage"
+	"github.com/netsy-dev/netsy/v2/internal/datafile"
+	"github.com/netsy-dev/netsy/v2/internal/datastore"
+	"github.com/netsy-dev/netsy/v2/internal/nodestate"
+	"github.com/netsy-dev/netsy/v2/internal/proto"
+	"github.com/netsy-dev/netsy/v2/internal/storage"
 	googlepb "google.golang.org/protobuf/proto"
 )
 

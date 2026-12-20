@@ -7,8 +7,8 @@ package clientapi
 import (
 	"context"
 
-	"github.com/netsy-dev/netsy/internal/nodestate"
-	internalproto "github.com/netsy-dev/netsy/internal/proto"
+	"github.com/netsy-dev/netsy/v2/internal/nodestate"
+	internalproto "github.com/netsy-dev/netsy/v2/internal/proto"
 
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"google.golang.org/grpc/codes"

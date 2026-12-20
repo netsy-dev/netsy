@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/netsy-dev/netsy/internal/config"
+	"github.com/netsy-dev/netsy/v2/internal/config"
 )
 
 func TestValidateLocalNodeCertificates(t *testing.T) {

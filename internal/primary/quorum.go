@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/netsy-dev/netsy/internal/nodestate"
+	"github.com/netsy-dev/netsy/v2/internal/nodestate"
 )
 
 // txnStrategy captures the per-transaction decision of which commit path to

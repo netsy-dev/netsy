@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/netsy-dev/netsy/internal/datafile"
+	"github.com/netsy-dev/netsy/v2/internal/datafile"
 	"google.golang.org/protobuf/encoding/protojson"
 )
 

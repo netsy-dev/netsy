@@ -7,7 +7,7 @@ package main
 import (
 	"os"
 
-	"github.com/netsy-dev/netsy/internal/cmd"
+	"github.com/netsy-dev/netsy/v2/internal/cmd"
 )
 
 func main() {

@@ -9,7 +9,7 @@ import (
 	"database/sql"
 	"sync"
 
-	"github.com/netsy-dev/netsy/internal/proto"
+	"github.com/netsy-dev/netsy/v2/internal/proto"
 )
 
 // FailingDB wraps a Database implementation and can be toggled to cause

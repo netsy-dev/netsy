@@ -14,10 +14,10 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/netsy-dev/netsy/internal/datafile"
-	"github.com/netsy-dev/netsy/internal/metrics"
-	pb "github.com/netsy-dev/netsy/internal/proto"
-	"github.com/netsy-dev/netsy/internal/storage"
+	"github.com/netsy-dev/netsy/v2/internal/datafile"
+	"github.com/netsy-dev/netsy/v2/internal/metrics"
+	pb "github.com/netsy-dev/netsy/v2/internal/proto"
+	"github.com/netsy-dev/netsy/v2/internal/storage"
 )
 
 // downloadToTempFile streams a file into a temporary file and returns a file

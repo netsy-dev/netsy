@@ -8,7 +8,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/netsy-dev/netsy/internal/discovery"
+	"github.com/netsy-dev/netsy/v2/internal/discovery"
 )
 
 // compactionNoticeTimeout is the per-node timeout for sending a

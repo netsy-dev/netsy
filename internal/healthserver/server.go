@@ -17,8 +17,8 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
-	"github.com/netsy-dev/netsy/internal/metrics"
-	"github.com/netsy-dev/netsy/internal/nodestate"
+	"github.com/netsy-dev/netsy/v2/internal/metrics"
+	"github.com/netsy-dev/netsy/v2/internal/nodestate"
 )
 
 // Database is the local database the read checks use.

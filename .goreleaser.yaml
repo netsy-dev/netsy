@@ -21,11 +21,11 @@ builds:
 
     ldflags:
       - -s -w
-      - -X github.com/netsy-dev/netsy/internal/buildvars.buildVersion={{ .Tag }}
-      - -X github.com/netsy-dev/netsy/internal/buildvars.buildDate={{ .Date }}
-      - -X github.com/netsy-dev/netsy/internal/buildvars.commitHash={{ .FullCommit }}
-      - -X github.com/netsy-dev/netsy/internal/buildvars.commitDate={{ .CommitDate }}
-      - -X github.com/netsy-dev/netsy/internal/buildvars.commitBranch={{ .Branch }}
+      - -X github.com/netsy-dev/netsy/v2/internal/buildvars.buildVersion={{ .Tag }}
+      - -X github.com/netsy-dev/netsy/v2/internal/buildvars.buildDate={{ .Date }}
+      - -X github.com/netsy-dev/netsy/v2/internal/buildvars.commitHash={{ .FullCommit }}
+      - -X github.com/netsy-dev/netsy/v2/internal/buildvars.commitDate={{ .CommitDate }}
+      - -X github.com/netsy-dev/netsy/v2/internal/buildvars.commitBranch={{ .Branch }}
 
     # Linux-only targets — Netsy is a server binary.
     targets:

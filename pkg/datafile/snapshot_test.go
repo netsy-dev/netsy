@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	internaldatafile "github.com/netsy-dev/netsy/internal/datafile"
-	pb "github.com/netsy-dev/netsy/internal/proto"
+	internaldatafile "github.com/netsy-dev/netsy/v2/internal/datafile"
+	pb "github.com/netsy-dev/netsy/v2/internal/proto"
 )
 
 func TestSnapshotRoundTrip(t *testing.T) {

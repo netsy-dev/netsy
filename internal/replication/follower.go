@@ -17,13 +17,13 @@ import (
 
 	"google.golang.org/grpc/metadata"
 
-	"github.com/netsy-dev/netsy/internal/heartbeat"
-	"github.com/netsy-dev/netsy/internal/localdb"
-	"github.com/netsy-dev/netsy/internal/metrics"
-	"github.com/netsy-dev/netsy/internal/nodestate"
-	"github.com/netsy-dev/netsy/internal/peerclient"
-	"github.com/netsy-dev/netsy/internal/proto"
-	"github.com/netsy-dev/netsy/internal/watch"
+	"github.com/netsy-dev/netsy/v2/internal/heartbeat"
+	"github.com/netsy-dev/netsy/v2/internal/localdb"
+	"github.com/netsy-dev/netsy/v2/internal/metrics"
+	"github.com/netsy-dev/netsy/v2/internal/nodestate"
+	"github.com/netsy-dev/netsy/v2/internal/peerclient"
+	"github.com/netsy-dev/netsy/v2/internal/proto"
+	"github.com/netsy-dev/netsy/v2/internal/watch"
 )
 
 // reconnectDelay is the wait time before retrying a Follow stream

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/netsy-dev/netsy/internal/nodestate"
+	"github.com/netsy-dev/netsy/v2/internal/nodestate"
 )
 
 // fakeDB is a local database whose reads return err.
