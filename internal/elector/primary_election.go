@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/netsy-dev/netsy/internal/discovery"
 	"github.com/netsy-dev/netsy/internal/nodestate"
 )
 
@@ -31,6 +32,10 @@ func (s *Server) runPrimaryElectionLoop(ctx context.Context) {
 		}
 	}
 
+	// The local cluster state may predate our term. Reconcile it against
+	// storage before deciding whether a new election is necessary.
+	first := true
+	var lastPush time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -38,7 +43,18 @@ func (s *Server) runPrimaryElectionLoop(ctx context.Context) {
 		default:
 		}
 
-		if !s.needsPrimaryElection() {
+		if !first && !s.needsPrimaryElection() {
+			// A lost nomination push or a restarted process can leave a
+			// healthy Replica sending heartbeats under the expected ID.
+			cs := s.state.ClusterState()
+			entry, ok := s.nodeMap.Get(cs.Primary.NodeID)
+			if ok && entry.PrimaryState == nodestate.PrimaryReplica && time.Since(lastPush) >= discovery.PrimaryTTL {
+				lease, err := discovery.ReadPrimaryLease(ctx, s.store)
+				if err == nil && !lease.Held() && lease.PrimaryTerm == cs.PrimaryTerm {
+					s.clearPrimary(ctx, "primary did not claim or retain its lease")
+				}
+				lastPush = time.Now()
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -49,7 +65,7 @@ func (s *Server) runPrimaryElectionLoop(ctx context.Context) {
 
 		s.logger.Info("election_started", "role", "elector", "registered_nodes", s.nodeMap.Count())
 		electionStart := time.Now()
-		elected, err := s.electPrimaryOnce(ctx)
+		elected, term, err := s.selectPrimary(ctx, first)
 		if err != nil {
 			if s.metrics != nil {
 				s.metrics.PrimaryElections.WithLabelValues("failure").Inc()
@@ -70,8 +86,10 @@ func (s *Server) runPrimaryElectionLoop(ctx context.Context) {
 			continue
 		}
 
+		first = false
 		s.storePreviousPrimary(nodestate.NodeInfo{})
-		s.pushClusterState(ctx, elected)
+		s.pushClusterState(ctx, elected, term)
+		lastPush = time.Now()
 
 		if s.metrics != nil {
 			s.metrics.PrimaryElections.WithLabelValues("success").Inc()
@@ -86,6 +104,58 @@ func (s *Server) runPrimaryElectionLoop(ctx context.Context) {
 			"duration_ms", time.Since(electionStart).Milliseconds(),
 		)
 	}
+}
+
+// selectPrimary preserves a live lease across Elector changes. Otherwise it
+// reads the lease before collecting revisions and conditionally nominates
+// the winner, so any intervening acquisition or renewal invalidates the vote.
+func (s *Server) selectPrimary(ctx context.Context, first bool) (nodestate.NodeInfo, uint64, error) {
+	var none nodestate.NodeInfo
+	cs := s.state.ClusterState()
+	lease, err := discovery.ReadPrimaryLease(ctx, s.store)
+	if err != nil {
+		return none, 0, err
+	}
+	if lease.Held() {
+		entry, ok := s.nodeMap.Get(lease.NodeID)
+		if !ok {
+			return none, 0, fmt.Errorf("primary %s still holds the lease", lease.NodeID)
+		}
+		// A restarted process with the same ID cannot inherit the lease.
+		ps := s.state.Primary()
+		if lease.NodeID != s.localNodeID {
+			rpcCtx, cancel := context.WithTimeout(ctx, time.Second)
+			defer cancel()
+			state, err := s.peers.GetNodeState(rpcCtx, entry.PeerAdvertiseAddress)
+			if err != nil {
+				return none, 0, err
+			}
+			ps = nodestate.PrimaryFromProto(state.GetPrimaryState())
+		}
+		if ps == nodestate.PrimaryReplica {
+			return none, 0, fmt.Errorf("waiting for previous primary lease to expire")
+		}
+		return nodestate.NodeInfo{NodeID: entry.NodeID, MemberID: entry.MemberID, PeerAdvertiseAddr: entry.PeerAdvertiseAddress}, lease.PrimaryTerm, nil
+	}
+	if first && cs.Primary.NodeID != "" {
+		s.pushClusterState(ctx, none, lease.PrimaryTerm)
+	}
+	winner, err := s.electPrimaryOnce(ctx)
+	if err != nil {
+		return none, 0, err
+	}
+	status := s.leadership()
+	if ctx.Err() != nil || !status.IsLeader || status.Term != cs.ElectorTerm || lease.ElectorTerm > status.Term || lease.PrimaryTerm < cs.PrimaryTerm {
+		return none, 0, fmt.Errorf("stale election for elector term %d", cs.ElectorTerm)
+	}
+	lease.NodeID = winner.NodeID
+	lease.ElectorTerm = cs.ElectorTerm
+	lease.PrimaryTerm++
+	lease.LastUpdated = time.Time{}
+	if err := lease.Store(ctx, s.store); err != nil {
+		return none, 0, fmt.Errorf("nominate primary: %w", err)
+	}
+	return winner, lease.PrimaryTerm, nil
 }
 
 // needsPrimaryElection returns true if no Primary is currently set in
@@ -110,11 +180,6 @@ func (s *Server) electPrimaryOnce(ctx context.Context) (nodestate.NodeInfo, erro
 		return nodestate.NodeInfo{}, fmt.Errorf("collect node states: %w", err)
 	}
 	s.logger.Info("election_stage_completed", "role", "elector", "stage", "collect_node_states", "contacted_nodes", len(states))
-
-	// preserve existing Active Primary.
-	if elected, ok := s.findActivePrimary(states); ok {
-		return elected, nil
-	}
 
 	// fail if any non-degraded node reports non-Replica primary state.
 	if err := s.checkNonReplicaStates(states); err != nil {
@@ -413,32 +478,6 @@ func (s *Server) localCandidate(e NodeEntry) electionCandidate {
 		latestRevision: latestRevision,
 		startTime:      s.localStartTime,
 	}
-}
-
-// findActivePrimary checks if exactly one contacted node reports Active
-// primary state. If so, it returns that node as the elected Primary.
-func (s *Server) findActivePrimary(candidates []electionCandidate) (nodestate.NodeInfo, bool) {
-	var active []electionCandidate
-	for _, c := range candidates {
-		if c.primaryState == nodestate.PrimaryActive {
-			active = append(active, c)
-		}
-	}
-
-	if len(active) == 1 {
-		s.logger.Info("preserving existing active primary",
-			"node_id", active[0].info.NodeID,
-		)
-		return active[0].info, true
-	}
-
-	if len(active) > 1 {
-		s.logger.Error("multiple nodes report active primary state",
-			"count", len(active),
-		)
-	}
-
-	return nodestate.NodeInfo{}, false
 }
 
 // checkNonReplicaStates fails election if any contacted non-degraded

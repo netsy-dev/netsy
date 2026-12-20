@@ -11,6 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/podplane/s3lect"
+
+	"github.com/netsy-dev/netsy/internal/discovery"
 	"github.com/netsy-dev/netsy/internal/nodestate"
 	"github.com/netsy-dev/netsy/internal/peerclient"
 	"github.com/netsy-dev/netsy/internal/storage"
@@ -158,7 +161,41 @@ func TestElectPrimaryOnceTieBreakByStartTime(t *testing.T) {
 	}
 }
 
-func TestElectPrimaryOncePreservesActivePrimary(t *testing.T) {
+// TestPrimaryTerm checks that a new Elector preserves a live lease and
+// increments the Primary term only when it nominates a successor.
+func TestPrimaryTerm(t *testing.T) {
+	s := newElectionTestServer()
+	s.nodeMap.SetReady()
+	s.nodeMap.Add(NodeEntry{NodeID: "node-a", HealthState: nodestate.HealthHealthy, PrimaryState: nodestate.PrimaryReplica})
+	s.state.SetClusterElector(nodestate.NodeInfo{NodeID: "node-a"}, 4)
+	s.leadership = func() *s3lect.LeadershipStatus { return &s3lect.LeadershipStatus{Term: 4, IsLeader: true} }
+	l := discovery.PrimaryLease{NodeID: "node-a", ElectorTerm: 3, PrimaryTerm: 9, LastUpdated: time.Now()}
+	if err := l.Store(t.Context(), s.store); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.selectPrimary(t.Context(), true); err == nil {
+		t.Fatal("restarted Replica inherited a live lease")
+	}
+	if err := s.state.SetPrimary(nodestate.PrimaryStarting); err != nil {
+		t.Fatal(err)
+	}
+	if p, term, err := s.selectPrimary(t.Context(), true); err != nil || p.NodeID != "node-a" || term != 9 {
+		t.Fatalf("preserve Primary: %v, term %d, %v", p, term, err)
+	}
+	if err := s.state.SetPrimary(nodestate.PrimaryReplica); err != nil {
+		t.Fatal(err)
+	}
+	l.LastUpdated = time.Now().Add(-24 * time.Second)
+	if err := l.Store(t.Context(), s.store); err != nil {
+		t.Fatal(err)
+	}
+	if p, term, err := s.selectPrimary(t.Context(), true); err != nil || p.NodeID != "node-a" || term != 10 {
+		t.Fatalf("new nomination: %v, term %d, %v", p, term, err)
+	}
+}
+
+// TestElectPrimaryOnceRejectsUnleasedPrimary prevents a stale Active report from bypassing election.
+func TestElectPrimaryOnceRejectsUnleasedPrimary(t *testing.T) {
 	srv := newElectionTestServer()
 	srv.nodeMap.SetReady()
 	srv.nodeMap.Add(NodeEntry{
@@ -182,12 +219,8 @@ func TestElectPrimaryOncePreservesActivePrimary(t *testing.T) {
 		StartTime:            900,
 	})
 
-	elected, err := srv.electPrimaryOnce(context.Background())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if elected.NodeID != "node-b" {
-		t.Fatalf("expected node-b (already active), got %s", elected.NodeID)
+	if _, err := srv.electPrimaryOnce(t.Context()); err == nil {
+		t.Fatal("elected an unleased Active node")
 	}
 }
 

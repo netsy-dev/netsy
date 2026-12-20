@@ -26,7 +26,7 @@ func NewFailingStore(inner ObjectStorage) *FailingStore {
 	return &FailingStore{inner: inner}
 }
 
-// SetFailPut toggles whether Put, PutIfMatch, PutStream, and PutStreamIfMatch calls fail.
+// SetFailPut toggles whether all put operations fail.
 func (f *FailingStore) SetFailPut(fail bool) {
 	f.mu.Lock()
 	f.failPut = fail
@@ -74,6 +74,14 @@ func (f *FailingStore) PutIfMatch(ctx context.Context, key string, data []byte, 
 		return fmt.Errorf("failingstore: simulated put failure")
 	}
 	return f.inner.PutIfMatch(ctx, key, data, etag)
+}
+
+// PutIfMatchETag returns the inner write's ETag unless put failures are enabled.
+func (f *FailingStore) PutIfMatchETag(ctx context.Context, key string, data []byte, etag string) (string, error) {
+	if f.shouldFailPut() {
+		return "", fmt.Errorf("failingstore: simulated put failure")
+	}
+	return f.inner.PutIfMatchETag(ctx, key, data, etag)
 }
 
 // GetStream delegates to the inner store, or returns an error if get failures are enabled.

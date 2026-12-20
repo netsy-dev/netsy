@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/podplane/s3lect"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -66,6 +67,8 @@ type Server struct {
 	// after the Primary has been cleared from ClusterState.
 	previousPrimary atomic.Pointer[nodestate.NodeInfo]
 
+	leadership func() *s3lect.LeadershipStatus
+
 	// pushMu serializes cluster state pushes, so a node count push never
 	// overtakes an election or clear-primary push.
 	pushMu sync.Mutex
@@ -77,6 +80,7 @@ type Server struct {
 	heartbeatForwarder   HeartbeatForwarder
 }
 
+// loadPreviousPrimary returns the last Primary known to the election loop.
 func (s *Server) loadPreviousPrimary() nodestate.NodeInfo {
 	prev := s.previousPrimary.Load()
 	if prev == nil {
@@ -85,6 +89,7 @@ func (s *Server) loadPreviousPrimary() nodestate.NodeInfo {
 	return *prev
 }
 
+// storePreviousPrimary records which node the next election must check.
 func (s *Server) storePreviousPrimary(prev nodestate.NodeInfo) {
 	s.previousPrimary.Store(&prev)
 }
@@ -244,11 +249,7 @@ func (s *Server) GetClusterState(_ context.Context, _ *emptypb.Empty) (resp *pro
 	return nodestate.ClusterStateToProto(cs), nil
 }
 
-// SendHeartbeat receives a NodeState heartbeat from a Node, updating the
-// node map with the latest heartbeat timestamp and reported state. When a
-// HeartbeatForwarder is set (i.e. this node is also the Primary), the
-// heartbeat is forwarded so the Primary's replica tracker is updated
-// using the same server-side code path.
+// SendHeartbeat records the node's state for election and health checks.
 func (s *Server) SendHeartbeat(ctx context.Context, req *proto.NodeState) (_ *emptypb.Empty, err error) {
 	if err := s.requireLeader(); err != nil {
 		return nil, err
@@ -279,8 +280,10 @@ func (s *Server) SendHeartbeat(ctx context.Context, req *proto.NodeState) (_ *em
 }
 
 // requireLeader returns a gRPC error if this node is not the Elector leader.
+// It also checks s3lect's lease, which can run out before s3lect updates
+// the Elector state, such as when this node loses access to the lockfile.
 func (s *Server) requireLeader() error {
-	if s.state.Elector() != nodestate.ElectorLeader {
+	if s.state.Elector() != nodestate.ElectorLeader || (s.leadership != nil && !s.leadership().IsLeader) {
 		return status.Error(codes.FailedPrecondition, "this node is not the elector")
 	}
 	return nil

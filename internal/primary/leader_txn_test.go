@@ -7,7 +7,6 @@ package primary
 import (
 	"context"
 	"errors"
-	"io"
 	"log/slog"
 	"strings"
 	"sync"
@@ -44,6 +43,28 @@ func TestLeaderTxnRequiresActivePrimary(t *testing.T) {
 	}
 }
 
+// TestLeaderTxnRejectsDeniedLeaseBeforeClusterStatePush checks that a denial
+// stops writes without triggering storage recovery on an otherwise Active node.
+func TestLeaderTxnRejectsDeniedLeaseBeforeClusterStatePush(t *testing.T) {
+	state := nodestate.New(slog.Default())
+	srv := newTestServer(t, state, time.Second, 2)
+	if err := state.SetPrimary(nodestate.PrimaryStarting); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.SetPrimary(nodestate.PrimaryActive); err != nil {
+		t.Fatal(err)
+	}
+	srv.writeLease.setDeadline(time.Time{})
+	_, _, err := srv.LeaderTxn(t.Context(), createTxnRequest("key", "value", 0))
+	if !errors.Is(err, errWriteLeaseExpired) {
+		t.Fatalf("LeaderTxn after denial = %v, want expired lease", err)
+	}
+	if got := srv.state.Primary(); got != nodestate.PrimaryActive {
+		t.Fatalf("denied write triggered recovery: state = %s", got)
+	}
+}
+
+// TestParseTxnRequest covers the supported etcd operations and malformed requests.
 func TestParseTxnRequest(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -876,6 +897,7 @@ func TestParseTxnRequest(t *testing.T) {
 	}
 }
 
+// TestBuildTxnResponse checks how writes and failed comparisons map to etcd responses.
 func TestBuildTxnResponse(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -1341,6 +1363,7 @@ func TestAmbiguousCommitTransitionsToDraining(t *testing.T) {
 	}
 
 	srv := &Server{
+		writeLease:           heldLease(),
 		logger:               slog.Default(),
 		config:               cfg,
 		db:                   failingDB,
@@ -1351,7 +1374,7 @@ func TestAmbiguousCommitTransitionsToDraining(t *testing.T) {
 		leaderTxnGate:        make(chan struct{}, 1),
 		quorumReceiptTimeout: time.Second,
 	}
-	srv.chunkBuffer = newChunkBuffer(slog.Default(), state, store, cfg.NodeID, 0, 0, nil)
+	srv.chunkBuffer = newChunkBuffer(slog.Default(), state, store, cfg.NodeID, 0, 0, nil, srv.writeLease)
 	if err := srv.initializeRevisionCounter(); err != nil {
 		t.Fatalf("initializeRevisionCounter() error = %v", err)
 	}
@@ -1418,6 +1441,7 @@ func TestLeaderTxnObjectStorageWriteIgnoresClientCancellation(t *testing.T) {
 		},
 	}
 	srv := &Server{
+		writeLease:           heldLease(),
 		logger:               slog.Default(),
 		config:               cfg,
 		db:                   openPrimaryTestDB(t),
@@ -1428,7 +1452,7 @@ func TestLeaderTxnObjectStorageWriteIgnoresClientCancellation(t *testing.T) {
 		leaderTxnGate:        make(chan struct{}, 1),
 		quorumReceiptTimeout: time.Second,
 	}
-	srv.chunkBuffer = newChunkBuffer(slog.Default(), state, store, cfg.NodeID, 0, 0, nil)
+	srv.chunkBuffer = newChunkBuffer(slog.Default(), state, store, cfg.NodeID, 0, 0, nil, srv.writeLease)
 	if err := srv.initializeRevisionCounter(); err != nil {
 		t.Fatalf("initializeRevisionCounter() error = %v", err)
 	}
@@ -1470,6 +1494,7 @@ func TestLeaderTxnSyncWriteFlushesBufferedRecords(t *testing.T) {
 	}
 	db := openPrimaryTestDB(t)
 	srv := &Server{
+		writeLease:           heldLease(),
 		logger:               slog.Default(),
 		config:               cfg,
 		db:                   db,
@@ -1480,7 +1505,7 @@ func TestLeaderTxnSyncWriteFlushesBufferedRecords(t *testing.T) {
 		leaderTxnGate:        make(chan struct{}, 1),
 		quorumReceiptTimeout: time.Second,
 	}
-	srv.chunkBuffer = newChunkBuffer(slog.Default(), state, store, cfg.NodeID, 0, time.Hour, nil)
+	srv.chunkBuffer = newChunkBuffer(slog.Default(), state, store, cfg.NodeID, 0, time.Hour, nil, srv.writeLease)
 
 	// Revision 1 was committed by quorum and is still only in the buffer.
 	buffered := testReplicatedRecord(1, nil)
@@ -1539,6 +1564,7 @@ func TestLeaderTxnSyncWriteFailureKeepsBufferedRecords(t *testing.T) {
 	}
 	db := openPrimaryTestDB(t)
 	srv := &Server{
+		writeLease:           heldLease(),
 		logger:               slog.Default(),
 		config:               cfg,
 		db:                   db,
@@ -1549,7 +1575,7 @@ func TestLeaderTxnSyncWriteFailureKeepsBufferedRecords(t *testing.T) {
 		leaderTxnGate:        make(chan struct{}, 1),
 		quorumReceiptTimeout: time.Second,
 	}
-	srv.chunkBuffer = newChunkBuffer(slog.Default(), state, store, cfg.NodeID, 0, time.Hour, nil)
+	srv.chunkBuffer = newChunkBuffer(slog.Default(), state, store, cfg.NodeID, 0, time.Hour, nil, srv.writeLease)
 
 	buffered := testReplicatedRecord(1, nil)
 	if _, err := db.ReplicateTentativeRecord(buffered, 0); err != nil {
@@ -1631,6 +1657,7 @@ func TestSyncWriteAcceptsChunkAlreadyStored(t *testing.T) {
 				},
 			}
 			srv := &Server{
+				writeLease:           heldLease(),
 				logger:               slog.Default(),
 				config:               cfg,
 				db:                   openPrimaryTestDB(t),
@@ -1641,7 +1668,7 @@ func TestSyncWriteAcceptsChunkAlreadyStored(t *testing.T) {
 				leaderTxnGate:        make(chan struct{}, 1),
 				quorumReceiptTimeout: time.Second,
 			}
-			srv.chunkBuffer = newChunkBuffer(slog.Default(), state, store, cfg.NodeID, 0, 0, nil)
+			srv.chunkBuffer = newChunkBuffer(slog.Default(), state, store, cfg.NodeID, 0, 0, nil, srv.writeLease)
 			if err := srv.initializeRevisionCounter(); err != nil {
 				t.Fatalf("initializeRevisionCounter() error = %v", err)
 			}
@@ -1670,6 +1697,8 @@ func TestSyncWriteAcceptsChunkAlreadyStored(t *testing.T) {
 	}
 }
 
+// TestLeaderTxnContextCanceledBeforeAdmissionDoesNotWrite checks that a client
+// can abandon a queued transaction while another upload is in progress.
 func TestLeaderTxnContextCanceledBeforeAdmissionDoesNotWrite(t *testing.T) {
 	state := nodestate.New(slog.Default())
 	if err := state.SetPrimary(nodestate.PrimaryStarting); err != nil {
@@ -1698,6 +1727,7 @@ func TestLeaderTxnContextCanceledBeforeAdmissionDoesNotWrite(t *testing.T) {
 	}
 	db := openPrimaryTestDB(t)
 	srv := &Server{
+		writeLease:           heldLease(),
 		logger:               slog.Default(),
 		config:               cfg,
 		db:                   db,
@@ -1708,7 +1738,7 @@ func TestLeaderTxnContextCanceledBeforeAdmissionDoesNotWrite(t *testing.T) {
 		leaderTxnGate:        make(chan struct{}, 1),
 		quorumReceiptTimeout: time.Second,
 	}
-	srv.chunkBuffer = newChunkBuffer(slog.Default(), state, store, cfg.NodeID, 0, 0, nil)
+	srv.chunkBuffer = newChunkBuffer(slog.Default(), state, store, cfg.NodeID, 0, 0, nil, srv.writeLease)
 	if err := srv.initializeRevisionCounter(); err != nil {
 		t.Fatalf("initializeRevisionCounter() error = %v", err)
 	}
@@ -1754,6 +1784,7 @@ type cancelDuringPutStore struct {
 	cancel context.CancelFunc
 }
 
+// PutIfMatch cancels the client while the durable write is in flight.
 func (s *cancelDuringPutStore) PutIfMatch(ctx context.Context, key string, data []byte, etag string) error {
 	s.cancel()
 	select {
@@ -1764,10 +1795,6 @@ func (s *cancelDuringPutStore) PutIfMatch(ctx context.Context, key string, data 
 	}
 }
 
-func (s *cancelDuringPutStore) PutStream(ctx context.Context, key string, r io.Reader, size int64) error {
-	return s.MemoryStore.PutStream(ctx, key, r, size)
-}
-
 type blockingPutStore struct {
 	*storage.MemoryStore
 	once    sync.Once
@@ -1775,16 +1802,13 @@ type blockingPutStore struct {
 	release chan struct{}
 }
 
+// PutIfMatch holds the first upload until the test releases it.
 func (s *blockingPutStore) PutIfMatch(ctx context.Context, key string, data []byte, etag string) error {
 	s.once.Do(func() {
 		close(s.entered)
 		<-s.release
 	})
 	return s.MemoryStore.PutIfMatch(ctx, key, data, etag)
-}
-
-func (s *blockingPutStore) PutStream(ctx context.Context, key string, r io.Reader, size int64) error {
-	return s.MemoryStore.PutStream(ctx, key, r, size)
 }
 
 // createTxnRequest builds a valid etcd-compatible create TxnRequest.

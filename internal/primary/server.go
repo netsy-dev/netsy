@@ -38,6 +38,7 @@ type Server struct {
 	config         *config.Config
 	db             localdb.Database
 	storageClient  storage.ObjectStorage
+	writeLease     *writeLease
 	snapshotWorker *snapshot.Worker
 	cleaner        *snapshot.Cleaner
 	state          *nodestate.State
@@ -48,12 +49,10 @@ type Server struct {
 	followMu       sync.RWMutex
 	followStreams  map[string]*followSession
 
-	svcMu     sync.Mutex
-	svcCancel context.CancelFunc
-
-	preflightMu     sync.Mutex
-	preflightCancel context.CancelFunc
-	preflightID     uint64
+	svcMu        sync.Mutex
+	svcCancel    context.CancelFunc
+	releaseLease chan context.Context
+	leaseDone    chan error
 
 	chunkBuffer *chunkBuffer
 
@@ -106,11 +105,13 @@ func NewServer(
 	retryMetrics *metrics.RetryMetrics,
 	storageMetrics *metrics.ObjectStorageMetrics,
 ) (*Server, error) {
+	lease := &writeLease{}
 	s := &Server{
 		logger:               logger,
 		config:               conf,
 		db:                   db,
 		storageClient:        storageClient,
+		writeLease:           lease,
 		snapshotWorker:       snapshotWorker,
 		state:                state,
 		peerClients:          peerClients,
@@ -131,6 +132,7 @@ func NewServer(
 			conf.Replication.ChunkBuffer.ThresholdSizeMB,
 			conf.Replication.ChunkBuffer.ThresholdAge.Duration,
 			storageMetrics,
+			lease,
 		),
 		heartbeatInterval: heartbeatInterval,
 		degradationCount:  degradationCount,
@@ -145,10 +147,16 @@ func NewServer(
 	return s, nil
 }
 
+// CheckWriteLease returns an error once this node may no longer write to
+// object storage. See writeLease.
+func (s *Server) CheckWriteLease() error {
+	return s.writeLease.check()
+}
+
 // StartServices starts Primary background services and, when the node is in
 // the Starting state, begins the preflight loop that must complete before the
 // Primary becomes Active. It is a no-op if services are already running.
-func (s *Server) StartServices(parent context.Context) {
+func (s *Server) StartServices(parent context.Context, onLoss func(error)) {
 	s.svcMu.Lock()
 	defer s.svcMu.Unlock()
 
@@ -168,7 +176,19 @@ func (s *Server) StartServices(parent context.Context) {
 	go s.RunDegradationLoop(ctx)
 	go s.chunkBuffer.Run(ctx)
 	go s.RunCompactionScheduler(ctx)
-	s.startPreflightLocked(ctx)
+	s.releaseLease = make(chan context.Context)
+	done := make(chan error, 1)
+	s.leaseDone = done
+	cs := s.state.ClusterState()
+	go func() {
+		err := s.runLease(ctx, cs)
+		if err != nil && ctx.Err() == nil {
+			onLoss(err)
+		}
+		cancel()
+		done <- err
+		close(done)
+	}()
 	s.logger.Info("primary services started")
 }
 
@@ -178,13 +198,14 @@ func (s *Server) StopServices() {
 	s.svcMu.Lock()
 	defer s.svcMu.Unlock()
 
-	s.stopPreflight()
-
 	if s.svcCancel == nil {
 		return
 	}
 
 	s.svcCancel()
+	if err := <-s.leaseDone; err != nil && !errors.Is(err, context.Canceled) {
+		s.logger.Warn("primary lease stopped", "error", err)
+	}
 	s.svcCancel = nil
 	s.resetFollowStreams()
 	s.replicas.Reset()
@@ -227,8 +248,14 @@ func (s *Server) GracefulDrain(ctx context.Context) error {
 		}
 	}
 
-	// Flush the chunk buffer so all buffered records reach object storage.
-	if err := s.chunkBuffer.flush(ctx, "draining"); err != nil {
+	// Wait for the last admitted transaction before flushing its records.
+	select {
+	case s.leaderTxnGate <- struct{}{}:
+		defer func() { <-s.leaderTxnGate }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if err := s.chunkBuffer.drain(ctx); err != nil {
 		s.logger.Error("chunk buffer flush failed during graceful drain", "error", err)
 		if s.metrics != nil {
 			s.metrics.DrainDuration.WithLabelValues("error").Observe(time.Since(drainStart).Seconds())
@@ -241,7 +268,19 @@ func (s *Server) GracefulDrain(ctx context.Context) error {
 		s.metrics.DrainDuration.WithLabelValues("success").Observe(time.Since(drainStart).Seconds())
 	}
 	s.logger.Info("drain_completed", "result", "success", "duration_ms", time.Since(drainStart).Milliseconds())
-	return nil
+	s.svcMu.Lock()
+	defer s.svcMu.Unlock()
+	if s.svcCancel == nil {
+		return nil
+	}
+	select {
+	case s.releaseLease <- ctx:
+		return <-s.leaseDone
+	case err := <-s.leaseDone:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // ResignLeadership transitions the Primary from Draining back to Replica,

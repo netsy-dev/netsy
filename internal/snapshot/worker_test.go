@@ -6,6 +6,7 @@ package snapshot
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -73,11 +74,13 @@ type slowDeleteStore struct {
 	deleteDelay time.Duration
 }
 
+// DeleteBatch simulates a slow round trip to object storage.
 func (s *slowDeleteStore) DeleteBatch(ctx context.Context, keys []string) ([]string, error) {
 	time.Sleep(s.deleteDelay)
 	return s.MemoryStore.DeleteBatch(ctx, keys)
 }
 
+// TestCreateSnapshotDoesNotBlockOnCleanup checks that deletion runs asynchronously.
 func TestCreateSnapshotDoesNotBlockOnCleanup(t *testing.T) {
 	db := openWorkerTestDB(t)
 	store := &slowDeleteStore{MemoryStore: storage.NewMemoryStore(), deleteDelay: 50 * time.Millisecond}
@@ -106,6 +109,7 @@ func TestCreateSnapshotDoesNotBlockOnCleanup(t *testing.T) {
 	waitFor(t, 2*time.Second, func() bool { return cleaner.LastCleaned() == 20 })
 }
 
+// TestCreateSnapshotEnqueuesCleanupForCorrectRevision checks the cleanup boundary.
 func TestCreateSnapshotEnqueuesCleanupForCorrectRevision(t *testing.T) {
 	db := openWorkerTestDB(t)
 	store := storage.NewMemoryStore()
@@ -135,6 +139,7 @@ func TestCreateSnapshotEnqueuesCleanupForCorrectRevision(t *testing.T) {
 	}
 }
 
+// TestCreateSnapshotSucceedsWithNilCleaner covers deployments without cleanup.
 func TestCreateSnapshotSucceedsWithNilCleaner(t *testing.T) {
 	db := openWorkerTestDB(t)
 	store := storage.NewMemoryStore()
@@ -150,6 +155,7 @@ func TestCreateSnapshotSucceedsWithNilCleaner(t *testing.T) {
 	}
 }
 
+// TestCreateSnapshotUploadsSnapshotFile checks the object key and content length.
 func TestCreateSnapshotUploadsSnapshotFile(t *testing.T) {
 	db := openWorkerTestDB(t)
 	store := storage.NewMemoryStore()
@@ -172,5 +178,22 @@ func TestCreateSnapshotUploadsSnapshotFile(t *testing.T) {
 	}
 	if len(data) == 0 {
 		t.Fatalf("snapshot object at %s is empty", datastore.SnapshotKey(5))
+	}
+}
+
+// TestCreateSnapshotSkipsUploadWhenWriteCheckFails checks that a Primary
+// that may have been replaced doesn't upload a snapshot it was asked for
+// earlier.
+func TestCreateSnapshotSkipsUploadWhenWriteCheckFails(t *testing.T) {
+	db := openWorkerTestDB(t)
+	store := storage.NewMemoryStore()
+	insertWorkerTestRecord(t, db, 1)
+
+	w := NewWorker(testLogger(), newWorkerConfig(t, 250, 0), db, store, nil, nil, nil)
+	w.SetWriteCheck(func() error { return errors.New("lease expired") })
+	w.createSnapshot(1)
+
+	if _, _, err := store.Get(context.Background(), datastore.SnapshotKey(1)); !errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("snapshot uploaded despite failed write check: err = %v", err)
 	}
 }

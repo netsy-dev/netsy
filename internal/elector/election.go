@@ -130,6 +130,7 @@ func New(
 		retryMetrics,
 	)
 	r.server.bootstrapTempDir = cfg.DataDir
+	r.server.leadership = elector.GetLeadershipStatus
 
 	return r, nil
 }
@@ -285,7 +286,6 @@ func (r *Runner) onLoseLeadership() error {
 		r.leaderCancel = nil
 	}
 	r.server.nodeMap.Reset()
-	r.state.SetClusterPrimary(nodestate.NodeInfo{})
 	r.server.storePreviousPrimary(nodestate.NodeInfo{})
 	if err := r.state.SetElector(nodestate.ElectorFollower); err != nil {
 		r.logger.Error("failed to transition elector state to follower", "error", err)

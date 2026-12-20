@@ -58,6 +58,7 @@ var rootCmd = &cobra.Command{
 	Long:  `netsy is an etcd alternative which implements a subset of the etcd API for use with for Kubernetes.`,
 }
 
+// init registers flags shared by all Netsy commands.
 func init() {
 	pflags := rootCmd.PersistentFlags()
 	pflags.BoolVarP(&flagVerbose, "verbose", "v", false, "Enable verbose output")
@@ -425,17 +426,24 @@ func NewRootCmd() *cobra.Command {
 			retryMetrics,
 		)
 
-		// Wire Primary self-degradation: when the Primary's elector
-		// heartbeat fails, send a signal to trigger the normal shutdown
-		// path which will drain, flush, deregister, and exit. The process
-		// restarting will likely lead to it becoming a Replica.
-		heartbeatSender.SetPrimarySelfDegradeFunc(func() {
-			filteredLogger.Warn("primary self-degradation triggered, initiating shutdown")
-			select {
-			case sigCh <- syscall.SIGTERM:
-			default:
+		// A cluster state push may arrive before the next renewal.
+		// Exit without draining: only the new Primary may upload chunks.
+		// The supervisor restarts us with a fresh buffer and preflight.
+		exitIfReplaced := func(primaryID string) {
+			if primaryID == "" || primaryID == c.NodeID {
+				return
 			}
-		})
+			switch state.Primary() {
+			case nodestate.PrimaryActive, nodestate.PrimaryDraining:
+				filteredLogger.Warn("primary replaced, exiting without flushing", "primary", primaryID)
+				os.Exit(1)
+			}
+		}
+		onLeaseLoss := func(err error) {
+			filteredLogger.Error("primary lease lost, exiting without flushing", "error", err)
+			os.Exit(1)
+		}
+		snapshotWorker.SetWriteCheck(primarySrv.CheckWriteLease)
 
 		heartbeatDone := make(chan struct{})
 		go func() {
@@ -520,9 +528,10 @@ func NewRootCmd() *cobra.Command {
 		peerManager.SetPrimaryChangeFunc(func(isPrimary bool) {
 			if isPrimary {
 				follower.Stop()
-				primarySrv.StartServices(ctx)
+				primarySrv.StartServices(ctx, onLeaseLoss)
 				electionRunner.ElectorServer().SetHeartbeatForwarder(primarySrv)
 			} else {
+				exitIfReplaced(state.ClusterState().Primary.NodeID)
 				electionRunner.ElectorServer().SetHeartbeatForwarder(nil)
 				primarySrv.StopServices()
 				if err := follower.Start(ctx); err != nil {
@@ -534,7 +543,7 @@ func NewRootCmd() *cobra.Command {
 		// Bootstrap may already have established that this node is the current
 		// Primary, so start Primary services immediately in that case.
 		if state.ClusterState().Primary.NodeID == c.NodeID {
-			primarySrv.StartServices(ctx)
+			primarySrv.StartServices(ctx, onLeaseLoss)
 			electionRunner.ElectorServer().SetHeartbeatForwarder(primarySrv)
 		}
 
@@ -551,7 +560,7 @@ func NewRootCmd() *cobra.Command {
 
 		// If this node is the Primary, drain writes and flush the chunk
 		// buffer to object storage before proceeding with deregistration.
-		if state.Primary() != nodestate.PrimaryReplica {
+		if state.Primary() != nodestate.PrimaryReplica && primarySrv.CheckWriteLease() == nil {
 			drainCtx, drainCancel := context.WithTimeout(context.Background(), 30*time.Second)
 			if err := primarySrv.GracefulDrain(drainCtx); err != nil {
 				filteredLogger.Error("primary graceful drain failed", "error", err)
@@ -598,6 +607,7 @@ func NewRootCmd() *cobra.Command {
 	return rootCmd
 }
 
+// jitterWaitThenExit staggers restarts when several nodes fail together.
 func jitterWaitThenExit(logger *slog.Logger) {
 	waitFor := time.Duration(rand.Intn(10)) * time.Second
 	logger.Info("waiting before exiting", "wait", waitFor)

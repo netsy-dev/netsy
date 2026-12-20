@@ -27,6 +27,7 @@ Exits with code `0` and a success message if valid, or code `1` with error detai
 - Both `cluster_id` and `node_id` must be lowercase alphanumeric characters and hyphens only, with no leading, trailing, or consecutive hyphens, and a maximum of 32 characters.
 - `elector.degradation_count` must be >= 1
 - `replication.degradation_count` must be >= 1
+- `heartbeat_interval` must be greater than `0s` and at most `5s`. Heartbeats report health. The Primary renews its write lease separately.
 - `elector.primary_prior_timeout` must be >= `elector.degradation_count` × `heartbeat_interval` — the Elector must not give up waiting for the previous Primary before it would even be marked Degraded
 - `replication.chunk_buffer.threshold_age` must be a positive duration, such as `"1m"`, when `replication.quorum` is not `0` — without a time-based flush, a low-write cluster could hold unflushed data in memory indefinitely
 
@@ -56,7 +57,7 @@ Unique to each Node — identity, network addresses, TLS certificate paths, and 
 
 ## Per-Cluster Settings (config file)
 
-Identical across all Nodes — cluster identity, storage, behaviour, and thresholds. Set in a shared config file only.
+All Nodes must use the same cluster config file. **Rolling changes to cluster settings are unsupported.** Shut down the entire cluster, update the file on every Node, then restart the cluster.
 
 ### Per-Node Address Example
 
@@ -169,10 +170,10 @@ GCS example:
 | `storage.class` | `STANDARD` | Provider-specific storage class |
 | `storage.encryption` | `provider-managed` | Encryption mode: `provider-managed` or `customer-managed` |
 | `storage.kms_key_id` | — | KMS key identifier/resource when using `customer-managed` encryption |
-| `heartbeat_interval` | — | How often each Node sends heartbeats to the Elector and Primary |
+| `heartbeat_interval` | — | How often each Node sends heartbeats to the Elector and Primary. Maximum: `5s`. |
 | `elector.degradation_count` | `2` | Number of consecutive missed heartbeats before Node is marked Degraded |
 | `elector.deregistration_timeout` | `3m` | Auto-deregister Degraded nodes (`0` = disabled) |
-| `elector.primary_prior_timeout` | — | Timeout for contacting previous Primary during election |
+| `elector.primary_prior_timeout` | — | How long the Elector tries to contact the previous Primary during election. This does not change the write lease. |
 | `replication.quorum` | `-1` | Quorum config: `-1` (majority), `0` (disabled), positive int (static) |
 | `replication.degradation_count` | `2` | Number of consecutive missed Heartbeats/Receipts before Replica is excluded from quorum; the Primary may also mark a Replica `Degraded` immediately on quorum receipt timeout |
 | `replication.chunk_buffer.threshold_size_mb` | — | Chunk Buffer size-based flush threshold |

@@ -99,9 +99,11 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("replication.degradation_count must be >= 1")
 	}
 
-	// heartbeat_interval > 0
 	if c.HeartbeatInterval.Duration <= 0 {
 		return fmt.Errorf("heartbeat_interval must be > 0")
+	}
+	if c.HeartbeatInterval.Duration > 5*time.Second {
+		return fmt.Errorf("heartbeat_interval (%s) must be <= 5s", c.HeartbeatInterval.Duration)
 	}
 
 	// elector.primary_prior_timeout >= degradation_count * heartbeat_interval

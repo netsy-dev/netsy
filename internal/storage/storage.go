@@ -28,7 +28,7 @@ type ObjectInfo struct {
 }
 
 // ObjectStorage defines the interface for object storage operations.
-// Buffered methods (Get, Put, PutIfMatch) operate on whole objects in memory
+// Buffered methods (Get, Put, PutIfMatch, PutIfMatchETag) operate on whole objects in memory
 // and are intended for small blobs/files. Streaming methods
 // (GetStream, PutStream, PutStreamIfMatch) are intended for large data files.
 type ObjectStorage interface {
@@ -43,6 +43,11 @@ type ObjectStorage interface {
 	// An empty etag means the object must not exist (create-only).
 	// Returns ErrPrecondition when the precondition is not met.
 	PutIfMatch(ctx context.Context, key string, data []byte, etag string) error
+
+	// PutIfMatchETag applies the same conditions as PutIfMatch and returns
+	// the new ETag (GCS generation) from that write, without a separate read.
+	// A nonempty etag requires an existing object with that ETag.
+	PutIfMatchETag(ctx context.Context, key string, data []byte, etag string) (string, error)
 
 	// GetStream retrieves an object as a stream.
 	// Returns ErrNotFound when the key does not exist.

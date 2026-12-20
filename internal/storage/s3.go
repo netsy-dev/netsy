@@ -160,6 +160,12 @@ func (p *s3Provider) Put(ctx context.Context, key string, data []byte) error {
 // PutIfMatch stores an object only if the ETag matches.
 // Returns ErrPrecondition when the precondition is not met.
 func (p *s3Provider) PutIfMatch(ctx context.Context, key string, data []byte, etag string) error {
+	_, err := p.PutIfMatchETag(ctx, key, data, etag)
+	return err
+}
+
+// PutIfMatchETag returns the normalized ETag from the conditional S3 PUT.
+func (p *s3Provider) PutIfMatchETag(ctx context.Context, key string, data []byte, etag string) (string, error) {
 	bucketName := p.config.Storage.BucketName
 	storageClass := p.config.Storage.Class
 	input := &s3.PutObjectInput{
@@ -177,16 +183,21 @@ func (p *s3Provider) PutIfMatch(ctx context.Context, key string, data []byte, et
 		input.IfMatch = aws.String(quoteS3ETag(etag))
 	}
 
-	_, err := p.client.PutObject(ctx, input)
+	out, err := p.client.PutObject(ctx, input)
 	if err != nil {
-		if isPreconditionFailed(err) {
-			return ErrPrecondition
+		var apiErr interface{ ErrorCode() string }
+		if isPreconditionFailed(err) || (etag != "" && errors.As(err, &apiErr) && apiErr.ErrorCode() == "NoSuchKey") {
+			return "", ErrPrecondition
 		}
-		return fmt.Errorf("failed to upload to S3: %w", err)
+		return "", fmt.Errorf("failed to upload to S3: %w", err)
+	}
+	newETag := normalizeS3ETag(aws.ToString(out.ETag))
+	if newETag == "" {
+		return "", fmt.Errorf("conditional S3 upload returned no ETag")
 	}
 
 	p.logger.Debug("conditional object uploaded to S3", "key", key, "bucket", bucketName)
-	return nil
+	return newETag, nil
 }
 
 // isPreconditionFailed reports whether a conditional S3 write failed

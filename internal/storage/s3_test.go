@@ -5,13 +5,39 @@
 package storage
 
 import (
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+
+	"github.com/netsy-dev/netsy/internal/config"
 )
+
+// TestS3PutIfMatchETag checks that the PUT response supplies the next match token.
+func TestS3PutIfMatchETag(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut || r.Header.Get("If-Match") != `"old"` {
+			t.Errorf("unexpected request: %s If-Match=%q", r.Method, r.Header.Get("If-Match"))
+		}
+		w.Header().Set("ETag", `"new"`)
+	}))
+	t.Cleanup(srv.Close)
+	client := s3.New(s3.Options{
+		Region:       "us-east-1",
+		BaseEndpoint: aws.String(srv.URL),
+		UsePathStyle: true,
+		Credentials:  aws.AnonymousCredentials{},
+	})
+	cfg := &config.Config{}
+	cfg.Storage.BucketName = "bucket"
+	p := &s3Provider{client: client, config: cfg, logger: slog.Default()}
+	if tag, err := p.PutIfMatchETag(t.Context(), "lease", []byte("data"), "old"); err != nil || tag != "new" {
+		t.Fatalf("conditional upload: got %q, %v", tag, err)
+	}
+}
 
 // TestIsPreconditionFailed checks which S3 error responses to a conditional
 // write count as a failed precondition. Each response's request ID contains

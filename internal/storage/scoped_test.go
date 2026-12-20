@@ -107,6 +107,12 @@ func (e *errorStorage) Put(_ context.Context, _ string, _ []byte) error {
 func (e *errorStorage) PutIfMatch(_ context.Context, _ string, _ []byte, _ string) error {
 	return fmt.Errorf("put error")
 }
+
+// PutIfMatchETag simulates a conditional write failure.
+func (e *errorStorage) PutIfMatchETag(context.Context, string, []byte, string) (string, error) {
+	return "", fmt.Errorf("put error")
+}
+
 func (e *errorStorage) GetStream(_ context.Context, _ string) (io.ReadCloser, error) {
 	return nil, fmt.Errorf("get error")
 }

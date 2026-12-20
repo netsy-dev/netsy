@@ -167,6 +167,7 @@ func TestFollowReplayThenLive(t *testing.T) {
 	}
 }
 
+// newTestServerForFollow builds an empty follow hub without starting services.
 func newTestServerForFollow() *Server {
 	return &Server{
 		logger:        slog.Default(),
@@ -175,6 +176,7 @@ func newTestServerForFollow() *Server {
 	}
 }
 
+// TestFollowStreamAddAndBroadcast checks delivery to registered followers.
 func TestFollowStreamAddAndBroadcast(t *testing.T) {
 	s := newTestServerForFollow()
 
@@ -205,6 +207,7 @@ func TestFollowStreamAddAndBroadcast(t *testing.T) {
 	}
 }
 
+// TestFollowStreamReplaceSession checks that reconnecting supersedes the old stream.
 func TestFollowStreamReplaceSession(t *testing.T) {
 	s := newTestServerForFollow()
 
@@ -232,6 +235,7 @@ func TestFollowStreamReplaceSession(t *testing.T) {
 	}
 }
 
+// TestFollowStreamRemove checks that a disconnect unregisters the stream.
 func TestFollowStreamRemove(t *testing.T) {
 	s := newTestServerForFollow()
 
@@ -249,6 +253,7 @@ func TestFollowStreamRemove(t *testing.T) {
 	})
 }
 
+// TestFollowStreamRemoveWrongSession protects a replacement from late cleanup.
 func TestFollowStreamRemoveWrongSession(t *testing.T) {
 	s := newTestServerForFollow()
 
@@ -273,6 +278,7 @@ func TestFollowStreamRemoveWrongSession(t *testing.T) {
 	}
 }
 
+// TestFollowStreamReset checks that reset disconnects all followers.
 func TestFollowStreamReset(t *testing.T) {
 	s := newTestServerForFollow()
 
@@ -290,6 +296,7 @@ func TestFollowStreamReset(t *testing.T) {
 	}
 }
 
+// TestFollowStreamBroadcastDropsOnFullBuffer checks that slow followers cannot block writes.
 func TestFollowStreamBroadcastDropsOnFullBuffer(t *testing.T) {
 	s := newTestServerForFollow()
 	session := s.addFollowStream("node-a")

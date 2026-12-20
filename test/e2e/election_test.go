@@ -82,7 +82,7 @@ func TestElectorRestart(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			c := newCluster(t, clusterOptions{noServerToken: tc.noToken})
+			c := newCluster(t, clusterOptions{noServerToken: tc.noToken, primaryPriorTimeout: 10 * time.Second})
 			c.startAll()
 			n := c.node(1)
 			keys := c.writeKeys(n, "a", 5)
@@ -93,6 +93,10 @@ func TestElectorRestart(t *testing.T) {
 			c.waitElector(60*time.Second, nil)
 			took := time.Since(start)
 			c.waitPrimary()
+			// Reclaiming the Elector record doesn't reclaim the Primary lease.
+			if elapsed := time.Since(start); elapsed < 15*time.Second {
+				t.Fatalf("Primary active after %v, before the old lease could expire", elapsed)
+			}
 			c.assertSameData(keys)
 
 			if n.logContains("bootstrap failed") {
@@ -140,21 +144,88 @@ func TestElectorFailover(t *testing.T) {
 	c.assertSameData(keys)
 }
 
-// TestPausedElector pauses the Elector, which is also the Primary, until
-// another node replaces it, then resumes it, as a long GC pause or a frozen
-// VM would. The resumed node still believes it leads until it notices its
-// lease has run out, and Nodes must reject anything it pushes meanwhile.
+// TestSingleNodePause checks that missing heartbeats during a short pause
+// doesn't leave the only node unable to write.
+func TestSingleNodePause(t *testing.T) {
+	t.Parallel()
+	c := newCluster(t, clusterOptions{nodes: 1})
+	c.startAll()
+	n := c.node(1)
+	keys := c.writeKeys(n, "before", 1)
+	n.mu.Lock()
+	exited := n.exited
+	n.mu.Unlock()
+
+	// The heartbeat deadline expires after 1s, but both leases remain valid.
+	n.signal(syscall.SIGSTOP)
+	time.Sleep(3 * time.Second)
+	n.signal(syscall.SIGCONT)
+
+	// The local role can still read Active after the Elector clears the
+	// Primary, so exercise the write path rather than relying on metrics.
+	keys = append(keys, c.writeKeys(n, "after", 1)...)
+	c.assertSameData(keys)
+	select {
+	case <-exited:
+		t.Fatal("node needed a restart to resume writes")
+	default:
+	}
+}
+
+// TestWritesWithoutElector blocks only Elector renewals. The same Primary
+// must keep writing and replicating across a full lease and the next term.
+func TestWritesWithoutElector(t *testing.T) {
+	t.Parallel()
+	c := newCluster(t, clusterOptions{nodes: 3})
+	c.startAll()
+	c.waitQuorumPath(1)
+	p := c.waitPrimary()
+	oldTerm := p.electorTerm()
+	c.proxy.setMode("elector-outage")
+	waitFor(t, 30*time.Second, "Elector leadership loss", func() (bool, string) {
+		return p.logContains("lost elector leadership"), "Elector still holds its lease"
+	})
+	var keys []string
+	for i := range 17 {
+		key := fmt.Sprintf("outage-%d", i)
+		start := time.Now()
+		p.write(key)
+		if time.Since(start) > time.Second {
+			t.Fatalf("write %s stalled during Elector outage", key)
+		}
+		keys = append(keys, key)
+		time.Sleep(time.Second)
+	}
+	c.assertSameData(keys)
+	c.proxy.setMode("")
+	e := c.waitElector(60*time.Second, nil)
+	c.waitRoles(e)
+	if e.electorTerm() <= oldTerm || c.waitPrimary() != p {
+		t.Fatal("expected a new Elector term with the same Primary")
+	}
+	keys = append(keys, c.writeKeys(p, "after", 1)...)
+	c.assertSameData(keys)
+}
+
+// TestPausedElector stops the Elector, which is also the Primary, with
+// SIGSTOP until another node replaces it, then resumes it. This is the
+// simplest way to cut a node off from the cluster and bring it back. The
+// returning node still believes it leads until it notices its lease has run
+// out, and Nodes must reject anything it pushes meanwhile.
 // The cluster must settle on the new Elector and one Primary, with every
 // acknowledged write.
 func TestPausedElector(t *testing.T) {
 	t.Parallel()
-	c := newCluster(t, clusterOptions{nodes: 3})
+	c := newCluster(t, clusterOptions{nodes: 3, primaryPriorTimeout: 10 * time.Second})
 	c.startAll()
 	c.waitQuorumPath(1)
 	old := c.waitElector(10*time.Second, nil)
 	oldTerm := old.electorTerm()
 	keys := c.writeKeys(c.waitPrimary(), "a", 5)
 
+	old.mu.Lock()
+	exited := old.exited
+	old.mu.Unlock()
 	old.signal(syscall.SIGSTOP)
 	elector := c.waitElector(60*time.Second, old)
 	if term := elector.electorTerm(); term <= oldTerm {
@@ -163,6 +234,14 @@ func TestPausedElector(t *testing.T) {
 	keys = append(keys, c.writeKeys(c.waitPrimary(), "b", 5)...)
 
 	old.signal(syscall.SIGCONT)
+	select {
+	case <-exited:
+	case <-time.After(15 * time.Second):
+		t.Fatal("replaced Primary did not exit")
+	}
+	if old.logContains("drain_started") {
+		t.Fatal("replaced Primary tried to drain its old buffer")
+	}
 	c.waitRoles(elector)
 	c.waitHealthy()
 	keys = append(keys, c.writeKeys(c.waitPrimary(), "c", 5)...)

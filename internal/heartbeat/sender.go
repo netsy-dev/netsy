@@ -22,11 +22,6 @@ type RevisionSource interface {
 	LatestRevision() (int64, error)
 }
 
-// PrimarySelfDegradeFunc is called when this node is the Primary and it
-// self-degrades due to heartbeat failure. The callback should trigger the
-// drain-flush-resign sequence asynchronously.
-type PrimarySelfDegradeFunc func()
-
 // Sender sends heartbeats to the Elector and Primary on a single
 // cadence. It uses the following routing logic:
 //
@@ -42,8 +37,6 @@ type Sender struct {
 	db        RevisionSource
 	startTime int64
 	interval  time.Duration
-
-	onPrimarySelfDegrade PrimarySelfDegradeFunc
 
 	// lastReceiptSent tracks when the last Receipt was sent to the
 	// Primary, which should be updated atomically by the replication
@@ -89,13 +82,6 @@ func NewSender(
 		interval:     interval,
 		retryMetrics: retryMetrics,
 	}
-}
-
-// SetPrimarySelfDegradeFunc sets a callback invoked when this node is the
-// Primary and self-degrades due to heartbeat failure. Must be called before
-// Run.
-func (s *Sender) SetPrimarySelfDegradeFunc(fn PrimarySelfDegradeFunc) {
-	s.onPrimarySelfDegrade = fn
 }
 
 // followLagCadences is how many consecutive heartbeat cadences a Replica may
@@ -155,9 +141,8 @@ func (s *Sender) sendHeartbeats(ctx context.Context) {
 	s.recoverIfCaughtUp(ctx, electorOK, primaryOK)
 }
 
-// sendToElector sends one heartbeat to the current Elector, retrying once
-// immediately before self-degrading this node. It reports whether the
-// heartbeat was delivered.
+// sendToElector retries once. Losing the Elector doesn't revoke the
+// Primary's storage lease or interrupt replication.
 func (s *Sender) sendToElector(ctx context.Context) bool {
 	cs := s.state.ClusterState()
 	client := s.peers.ElectorClient()
@@ -187,7 +172,6 @@ func (s *Sender) sendToElector(ctx context.Context) bool {
 				"attempt", 2,
 				"error", err,
 			)
-			s.degradeSelf("elector heartbeat failed after retry", err)
 			return false
 		}
 	}
@@ -294,15 +278,11 @@ func (s *Sender) BuildNodeState() *proto.NodeState {
 	}
 }
 
-// degradeSelf transitions this node to Degraded once and logs the cause.
-// When this node is the Primary, the self-degradation callback is invoked
-// to trigger the drain-flush-resign sequence.
+// degradeSelf degrades a Replica unless it became Primary during the RPC.
 func (s *Sender) degradeSelf(reason string, cause error) {
-	if s.state.Health() == nodestate.HealthDegraded {
+	if s.state.Health() == nodestate.HealthDegraded || s.state.Primary() != nodestate.PrimaryReplica {
 		return
 	}
-
-	wasPrimary := s.state.Primary() != nodestate.PrimaryReplica
 
 	if err := s.state.SetHealth(nodestate.HealthDegraded); err != nil {
 		s.logger.Warn("failed to self-degrade after heartbeat failure",
@@ -317,18 +297,12 @@ func (s *Sender) degradeSelf(reason string, cause error) {
 		"reason", reason,
 		"cause", cause,
 	)
-
-	if wasPrimary && s.onPrimarySelfDegrade != nil {
-		s.onPrimarySelfDegrade()
-	}
 }
 
 // recoverIfCaughtUp degrades a Healthy Replica that has stayed behind a
 // remote Primary for followLagCadences, and returns a Degraded Replica to
 // Healthy once it is caught up and both heartbeats this cadence were
 // delivered, so the cause of a heartbeat-based self-degradation has cleared.
-// A Primary is never changed here because it drains and restarts when it
-// degrades.
 //
 // With no Primary there is nothing to catch up with, so a Degraded Replica
 // recovers once its Elector heartbeat is delivered. Otherwise, losing the

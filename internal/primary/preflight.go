@@ -15,50 +15,10 @@ import (
 	pb "github.com/netsy-dev/netsy/internal/proto"
 )
 
-// startPreflightLocked begins or resumes the Primary preflight loop while this
-// node is in the Starting state. The caller must already hold svcMu.
-func (s *Server) startPreflightLocked(parent context.Context) {
-	if s.preflightCancel != nil {
-		return
-	}
-	if s.state.Primary() != nodestate.PrimaryStarting {
-		return
-	}
-
-	ctx, cancel := context.WithCancel(parent)
-	s.preflightID++
-	runID := s.preflightID
-	s.preflightCancel = cancel
-
-	go s.runPreflight(ctx, runID)
-}
-
-// stopPreflight cancels any in-flight Primary preflight loop.
-func (s *Server) stopPreflight() {
-	if s.preflightCancel == nil {
-		return
-	}
-
-	s.preflightCancel()
-	s.preflightCancel = nil
-}
-
 // runPreflight retries Primary preflight until it succeeds or the node is no
 // longer eligible to continue in the Starting state.
-func (s *Server) runPreflight(ctx context.Context, runID uint64) {
-	defer func() {
-		s.preflightMu.Lock()
-		if s.preflightID == runID {
-			s.preflightCancel = nil
-		}
-		s.preflightMu.Unlock()
-	}()
-
-	for {
-		if s.state.Primary() != nodestate.PrimaryStarting {
-			return
-		}
-
+func (s *Server) runPreflight(ctx context.Context) {
+	for ctx.Err() == nil && s.state.Primary() == nodestate.PrimaryStarting {
 		s.logger.Info("primary_preflight_stage_started", "stage", "preflight")
 		stageStart := time.Now()
 		err := s.runPreflightPass(ctx)
@@ -98,6 +58,10 @@ func (s *Server) runPreflight(ctx context.Context, runID uint64) {
 // runPreflightPass performs one complete Primary preflight pass from durable
 // object-storage reconciliation through committed revision activation.
 func (s *Server) runPreflightPass(ctx context.Context) error {
+	// Even an empty database needs a lease before accepting its first write.
+	if err := s.writeLease.check(); err != nil {
+		return err
+	}
 	s.logger.Info("primary preflight started")
 
 	latestLocalRevision, err := s.db.LatestRevision()
@@ -200,6 +164,14 @@ func (s *Server) runPreflightPass(ctx context.Context) error {
 	latestRevision, err := s.db.LatestRevision()
 	if err != nil {
 		return fmt.Errorf("read latest revision after preflight sync: %w", err)
+	}
+
+	// Reconciliation can outlast the lease that started this pass.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := s.writeLease.check(); err != nil {
+		return err
 	}
 
 	// Every local record is now in object storage, either from before this

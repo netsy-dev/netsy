@@ -61,4 +61,5 @@ message ClusterState {
   // s3lect leadership term of the Elector. Nodes reject pushes with a lower
   // term than they have seen. 0 if the Elector doesn't send one.
   uint64 elector_term = 4;
+  uint64 primary_term = 5;
 }

@@ -68,7 +68,9 @@ This design means the Elector and Primary use the same server-side code path for
 
 ### Heartbeat-Based Degradation
 
-The Elector and Primary both mark a Node as `Degraded` if it has missed 2 consecutive Heartbeats. Likewise, a Node must mark itself as `Degraded` if it has failed to successfully send a Receipt or a Heartbeat after 1 immediate retry.
+The Elector and Primary track missed Heartbeats independently. A Replica that cannot send a Heartbeat to the Primary after one retry marks itself `Degraded`. Losing contact with the Elector alone does not stop replication or writes.
+
+The Elector checks its own Node's health directly. Before replacing an unreachable Primary it checks the write lease in object storage. A Primary that outlives its lease exits without flushing.
 
 The Primary may also mark a Replica `Degraded` immediately when it misses a quorum receipt deadline, since that Replica is not healthy enough to participate in quorum transactions at the configured latency budget.
 
@@ -78,7 +80,7 @@ When the Primary marks a Node as `Degraded`, it will then stop counting that Rep
 
 ## Elector Leader Election
 
-If the Elector determines no Primary exists (either via a failed health check, or failed 'who is the Primary' request from Peers), the Elector begins the leader election process:
+On takeover the Elector reads `leader/primary.json`. If the Primary still holds its lease, the Elector keeps that Primary and its term. If the holder is unreachable, the Elector waits for release or expiry. Otherwise it selects a candidate:
 
 1. If a previous Primary is known, the Elector must attempt to contact it directly, regardless of its current Health State (even if Degraded). This gives the old Primary a chance to confirm it has finished Draining and moved to `Replica`, or to report that it is still `Active` or `Draining` (in which case leader election is deferred). If the previous Primary is unreachable, the Elector retries for a configurable timeout period before proceeding without it. This timeout balances giving the old Primary time to drain against the need to restore write availability to the Cluster.
 
@@ -90,25 +92,23 @@ If the Elector determines no Primary exists (either via a failed health check, o
 
    - __Majority quorum__ (`-1`): a majority of registered Nodes (`floor(N/2) + 1`) must be successfully contacted. Fail leader election if fewer than a majority respond. This is safe because any committed quorum write was receipted by a majority of Nodes, so any majority the Elector contacts must include at least one Node with the latest data.
 
-3. Exit leader election and save the Primary to local memory if a single Node has the `Active` Primary State.
-
-4. Fail leader election if any of the contacted Nodes has a Primary State that is not `Replica`.
+3. Fail leader election if any contacted non-degraded Node has a Primary State other than `Replica`.
 
    - This prevents a new Primary being elected while the existing Primary is `Starting`, `Active`, or `Draining`.
 
-   - Degraded Nodes (other than the previous Primary, which is handled in step 1) are excluded from this check. Because a Node that cannot reach the Elector self-degrades and communicates this to the Primary (causing a fallback to synchronous S3 writes), a Degraded Node cannot hold un-synced data that is not already in object storage. This makes it safe to proceed with leader election without checking a Degraded Node's Primary State. Note that for __static quorum__, step 2 still requires all registered Nodes to be contactable — this exclusion only applies to the Primary State check, not the contactability requirement.
+   - Static quorum still requires contact with every registered Node in step 2.
 
    - For planned Node removal, see [Node Deregistration](#node-deregistration).
 
-5. Filter any Nodes not in the `Healthy` Health State. Fail leader election if the Nodes list is empty.
+4. Filter any Nodes not in the `Healthy` Health State. Fail leader election if the Nodes list is empty.
 
-6. Sort remaining Nodes by the latest Revision from highest to lowest, then by the Node Start Time, and filter any below the largest Revision number.
+5. Sort remaining Nodes by the latest Revision from highest to lowest, then by the Node Start Time, and filter any below the largest Revision number.
 
-7. Elects the first of the remaining Nodes which will have the highest Revision number and latest Start Time. That Node may be itself if it has an equal or highest Revision number.
+6. Nominate the first remaining Node. The Elector may nominate itself.
 
   - The latest Start Time is picked as Nodes may be periodically rotated, and selecting the newest Node will presumably result in the longest leadership lifetime.
 
-Once a Node has been elected as the Primary, no action is taken until the Cluster State is pushed to each Node.
+The Elector writes the nominee, its own term and the next Primary term to `leader/primary.json` before pushing Cluster State. It uses the ETag read before checking revisions. If the record changed meanwhile, the Elector must start again.
 
 Leader election will continue retrying every 500 milliseconds until successful, and if the Elector crashes mid-leader election of a new Primary it can safely retry.
 
@@ -124,7 +124,13 @@ This approach is taken to propagate Cluster State as fast as possible.
 
 - The current Elector is immediately pushed to each Node, rather than waiting on each Node to discover who the new Elector is using s3lect.
 
-- Each push carries the Elector's s3lect leadership term, which goes up every time a Node becomes Elector. Nodes reject pushes with a lower term than they've seen, or the same term from a different Node, so an Elector that was paused and replaced can't overwrite its successor's Cluster State.
+- Each push carries both terms. Nodes reject a lower term or the same nonzero Elector term from a different Elector.
+
+- The nominee claims the matching record with a conditional PUT, then calls the Elector's `GetClusterState` RPC. It starts preflight only if both Node IDs and both terms still match the nomination.
+
+- The Primary renews every 5 seconds with a conditional PUT using the previous PUT's ETag, without reading the record or contacting the Elector. A conflicting write ends ownership immediately. Other errors allow retries only until 15 seconds after the last successful PUT began.
+
+- A clean shutdown flushes pending records and releases the lease without deleting its term. After a crash the Elector waits 23 seconds from the last update, including 8 seconds for clock skew. Restarting with the same Node ID does not reclaim the lease.
 
 - Non-Elector Nodes treat the Elector's `GetClusterState` response and `PushClusterState` updates as the authoritative mapping from the current Elector / Primary roles to dialable Peer addresses.
 

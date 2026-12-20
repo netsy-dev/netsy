@@ -10,13 +10,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/podplane/s3lect"
+
 	"github.com/netsy-dev/netsy/internal/discovery"
 	"github.com/netsy-dev/netsy/internal/nodestate"
 	"github.com/netsy-dev/netsy/internal/peerclient"
 	"github.com/netsy-dev/netsy/internal/proto"
 	"github.com/netsy-dev/netsy/internal/storage"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
+// TestSendHeartbeatUpdatesNodeState checks the state recorded for election.
 func TestSendHeartbeatUpdatesNodeState(t *testing.T) {
 	state := nodestate.New(slog.Default())
 	_ = state.SetElector(nodestate.ElectorLeader)
@@ -64,6 +69,7 @@ func TestSendHeartbeatUpdatesNodeState(t *testing.T) {
 	}
 }
 
+// TestSendHeartbeatRejectsNonLeader checks that only the Elector accepts heartbeats.
 func TestSendHeartbeatRejectsNonLeader(t *testing.T) {
 	state := nodestate.New(slog.Default())
 	// state is Follower by default
@@ -87,6 +93,22 @@ func TestSendHeartbeatRejectsNonLeader(t *testing.T) {
 	}
 }
 
+// TestSendHeartbeatRejectsExpiredLease checks that an Elector whose s3lect
+// lease has run out rejects heartbeats before s3lect updates its state.
+func TestSendHeartbeatRejectsExpiredLease(t *testing.T) {
+	state := nodestate.New(slog.Default())
+	_ = state.SetElector(nodestate.ElectorLeader)
+	srv := NewServer(slog.Default(), "test-cluster", storage.NewMemoryStore(), state,
+		time.Second, 0, 2, "", 0, nil, 0, 0, nil, nil, nil)
+	srv.leadership = func() *s3lect.LeadershipStatus { return &s3lect.LeadershipStatus{} }
+
+	_, err := srv.SendHeartbeat(context.Background(), &proto.NodeState{NodeId: "node-a"})
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("SendHeartbeat error = %v, want FailedPrecondition", err)
+	}
+}
+
+// TestSendHeartbeatRejectsUnknownNode requires registration before heartbeats.
 func TestSendHeartbeatRejectsUnknownNode(t *testing.T) {
 	state := nodestate.New(slog.Default())
 	_ = state.SetElector(nodestate.ElectorLeader)
@@ -215,7 +237,7 @@ func TestRegistrationUpdatesPrimaryNodeCount(t *testing.T) {
 
 	// node-a, the Elector, registers and is elected Primary while alone.
 	register("node-a")
-	srv.pushClusterState(context.Background(), nodestate.NodeInfo{NodeID: "node-a", PeerAdvertiseAddr: "node-a:2381"})
+	srv.pushClusterState(context.Background(), nodestate.NodeInfo{NodeID: "node-a", PeerAdvertiseAddr: "node-a:2381"}, 1)
 	if got := state.ClusterState().NodeCount; got != 1 {
 		t.Fatalf("NodeCount after election = %d, want 1", got)
 	}

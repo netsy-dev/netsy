@@ -23,12 +23,16 @@ const pushTimeout = 5 * time.Second
 // The caller provides the desired Primary so that the shared state is only
 // updated inside ApplyClusterState, which ensures that the role-change
 // callback fires correctly (it compares old vs new Primary).
-func (s *Server) pushClusterState(ctx context.Context, primary nodestate.NodeInfo) {
+func (s *Server) pushClusterState(ctx context.Context, primary nodestate.NodeInfo, term uint64) {
 	s.pushMu.Lock()
 	defer s.pushMu.Unlock()
 
 	cs := s.state.ClusterState()
+	if ctx.Err() != nil || term < cs.PrimaryTerm {
+		return
+	}
 	cs.Primary = primary
+	cs.PrimaryTerm = term
 	cs.NodeCount = s.nodeMap.Count()
 
 	// Apply cluster state to this node first. This must happen even

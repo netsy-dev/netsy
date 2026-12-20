@@ -35,14 +35,14 @@ The Primary process crashes unexpectedly. All Replicas are healthy and reachable
 
 ## Scenario 2: Primary Crashes, One Replica Partitioned
 
-The Primary crashes. One Replica is network-partitioned from the Elector (self-degraded).
+The Primary crashes. One Replica is network-partitioned from the Elector.
 
 | | `0` (Disabled) | `-1` (Majority) | `2` (Static) |
 |---|---|---|---|
-| **3-node cluster** | Object storage has all data. Elector elects from known Nodes. No data loss. | 1 healthy Replica still satisfies majority quorum, so quorum writes can continue. Elector contacts majority (2): if the partitioned Replica is unreachable and the old Primary is down, election blocks until a second Node responds. No data loss. | Partitioned Replica self-degraded -> Primary fell back to sync object storage. Elector must contact all Nodes. Election blocks until partitioned Replica recovers or is manually deregistered. No data loss. |
+| **3-node cluster** | Object storage has all data. Elector elects from known Nodes. No data loss. | Elector contacts majority (2): if the partitioned Replica is unreachable and the old Primary is down, election blocks until a second Node responds. No data loss while the original majority is required. | Both Replicas receipted every committed quorum write. Elector must contact all registered Nodes. Election blocks until each unreachable Node recovers or is deregistered. No data loss. |
 | **5-node cluster** | Same as above. No data loss. | 3 healthy Replicas still >= majority requirement (2). Quorum writes continued. Elector contacts majority (3) from the 3 remaining reachable Replicas. No data loss. | 2 healthy Replicas still >= 2. Quorum writes continued. Elector must contact all Nodes — blocks until partitioned Replica recovers or is deregistered. No data loss. |
 | **7-node cluster** | Same as above. No data loss. | 5 healthy Replicas still >= majority requirement (3). Quorum writes continued. Elector contacts majority (4) from the 5 remaining reachable Replicas. No data loss. | 2 healthy Replicas still >= 2. Quorum writes continued without interruption — the partition has no impact on write performance. Elector must contact all Nodes — blocks until partitioned Replica recovers or is deregistered. No data loss. |
-| **Operator action** | None | None (3-node: may need to wait for partition to heal or majority to respond) | None if `elector.deregistration_timeout` > 0 (auto-deregistered after timeout); otherwise manually deregister partitioned Node to unblock election |
+| **Operator action** | None | In a 3-node cluster, restore contact with a second Node before both unreachable Nodes are deregistered. | Restore connectivity or restart unreachable Nodes. Election waits for any remaining unreachable Nodes to be deregistered. |
 
 ---
 
@@ -74,10 +74,12 @@ A Node's VM is terminated with ephemeral storage - all local data (SQLite) is pe
 
 The Primary loses connectivity to the Elector and all Replicas, but can still reach object storage.
 
+As long as the Primary renews its write lease, the Elector cannot replace it. Clients that can reach the Primary can still write.
+
 | | `0` (Disabled) | `-1` (Majority) | `2` (Static) |
 |---|---|---|---|
-| **All cluster sizes** | Primary self-degrades (can't reach Elector) -> transitions to Draining -> flushes buffered records to object storage -> stops accepting writes. Elector marks Primary as Degraded, attempts to contact previous Primary (step 1 of election). After timeout, elects new Primary. No data loss - all data flushed to object storage during Draining. | Same Draining behavior. Primary falls back to sync object storage when Replicas are unreachable. All data in object storage before Primary stops. Elector contacts majority to elect new Primary. No data loss. | Same Draining behavior. All data in object storage. Elector must contact all Nodes - blocks until old Primary recovers (now as Replica) or is deregistered. No data loss. |
-| **Operator action** | None | None | Auto-deregistered if `elector.deregistration_timeout` > 0; otherwise may need to manually deregister old Primary if it doesn't recover |
+| **All cluster sizes** | The Primary continues synchronous writes to object storage. No data loss. | The Primary falls back to synchronous writes to object storage when it loses quorum. An in-flight quorum write may time out and need a retry. No data loss. | Same as majority quorum. No data loss. |
+| **Operator action** | Restore connectivity if clients cannot reach the Primary. | Same as disabled quorum. | Same as disabled quorum. |
 
 ---
 
@@ -122,17 +124,17 @@ Example: 3-node cluster, Primary A sends revision 57 to B and C. B commits revis
 
 ## Scenario 9: Node That Is Both Elector and Primary Crashes
 
-The Node holding both the Elector and Primary roles crashes, as the first Node to start usually holds both. The surviving Replicas' heartbeats to the Elector fail, so they self-degrade within one heartbeat cadence.
+The Node holding both the Elector and Primary roles crashes, as the first Node to start usually holds both. Both leases stop renewing.
 
-Another Node takes over as Elector once the old Elector record times out (about 23 seconds after its last renewal with Netsy's settings), with a higher term. With no Primary to catch up with, each surviving Replica returns to Healthy as soon as its heartbeat to the new Elector succeeds. The Elector then checks the previous Primary, waits `elector.primary_prior_timeout` for it, and elects as in Scenario 1. Writes are unavailable from the crash until the new Primary is active, and `/readyz` reports unready on every Node in that time.
+Another Node can take over as Elector 23 seconds after the last Elector renewal. The new Elector must also wait until 23 seconds after the last Primary renewal before nominating a replacement. These waits overlap. Writes resume only after election, lease acquisition and preflight succeed.
 
 | | `0` (Disabled) | `-1` (Majority) | `2` (Static) |
 |---|---|---|---|
-| **3-node cluster** | All data in object storage. New Elector elects the surviving Replica with the highest revision. No data loss. | 1 surviving Replica has receipted every committed Record. Elector contacts majority (2), elects highest revision. No data loss. | Both surviving Replicas have receipted every committed Record. Elector must contact both. No data loss. |
-| **5-node cluster** | Same as above. No data loss. | 2 surviving Replicas have receipted every committed Record. Elector contacts majority (3), elects highest revision. No data loss. | 2 Replicas have receipted Records. Elector must contact all 4 surviving Replicas. No data loss. |
-| **Operator action** | None | None | None |
+| **3-node cluster** | All data in object storage. New Elector elects the surviving Replica with the highest revision. No data loss. | At least 1 Replica receipted each committed quorum write. Elector contacts majority (2), elects highest revision. No data loss. | Both surviving Replicas receipted each committed quorum write. Election blocks until the crashed Node recovers or is deregistered. No data loss. |
+| **5-node cluster** | Same as above. No data loss. | At least 2 Replicas receipted each committed quorum write. Elector contacts majority (3), elects highest revision. No data loss. | At least 2 Replicas receipted each committed quorum write. The Elector must contact all registered Nodes, including the crashed Node until it is deregistered. No data loss. |
+| **Operator action** | None | None | Restart the crashed Node or wait for automatic deregistration. If disabled, manually deregister the Node before proceeding without it. |
 
-A Replica cut off from the new Elector stays Degraded, so it can't be elected. A Replica that recovered while behind can't win over one with newer data, because election picks the highest revision among the Nodes it contacts.
+The Elector picks the Healthy Node with the highest known revision. With quorum disabled, it uses heartbeat data instead of contacting Nodes directly.
 
 ---
 

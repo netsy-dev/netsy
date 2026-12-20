@@ -15,9 +15,11 @@ import (
 	"github.com/netsy-dev/netsy/internal/storage"
 )
 
+// newTestServer builds a Primary with a granted lease and no background services.
 func newTestServer(t *testing.T, state *nodestate.State, heartbeatInterval time.Duration, degradationCount int) *Server {
 	t.Helper()
 	return &Server{
+		writeLease:        heldLease(),
 		logger:            slog.Default(),
 		state:             state,
 		replicas:          NewReplicas(),
@@ -28,6 +30,7 @@ func newTestServer(t *testing.T, state *nodestate.State, heartbeatInterval time.
 	}
 }
 
+// TestSendHeartbeatRequiresPrimary checks that replicas reject Primary heartbeats.
 func TestSendHeartbeatRequiresPrimary(t *testing.T) {
 	state := nodestate.New(slog.Default())
 	srv := newTestServer(t, state, 100*time.Millisecond, 2)
@@ -42,6 +45,7 @@ func TestSendHeartbeatRequiresPrimary(t *testing.T) {
 	}
 }
 
+// TestSendHeartbeatSuccess checks that a Starting Primary tracks a known replica.
 func TestSendHeartbeatSuccess(t *testing.T) {
 	state := nodestate.New(slog.Default())
 	srv := newTestServer(t, state, 100*time.Millisecond, 2)
@@ -74,6 +78,7 @@ func TestSendHeartbeatSuccess(t *testing.T) {
 	}
 }
 
+// TestSendHeartbeatNotRegistered rejects heartbeats from unknown replicas.
 func TestSendHeartbeatNotRegistered(t *testing.T) {
 	state := nodestate.New(slog.Default())
 	srv := newTestServer(t, state, 100*time.Millisecond, 2)
@@ -91,6 +96,7 @@ func TestSendHeartbeatNotRegistered(t *testing.T) {
 	}
 }
 
+// TestDegradationCheck covers a healthy replica that missed its heartbeat deadline.
 func TestDegradationCheck(t *testing.T) {
 	state := nodestate.New(slog.Default())
 	srv := newTestServer(t, state, 50*time.Millisecond, 2)
@@ -110,6 +116,7 @@ func TestDegradationCheck(t *testing.T) {
 	}
 }
 
+// TestDegradationSkipsAlreadyDegraded checks that a stale replica stays degraded.
 func TestDegradationSkipsAlreadyDegraded(t *testing.T) {
 	state := nodestate.New(slog.Default())
 	srv := newTestServer(t, state, 50*time.Millisecond, 2)
@@ -125,25 +132,9 @@ func TestDegradationSkipsAlreadyDegraded(t *testing.T) {
 	}
 }
 
+// TestGracefulDrainActivePrimary checks that draining flushes the last record.
 func TestGracefulDrainActivePrimary(t *testing.T) {
-	store := storage.NewMemoryStore()
-	state := nodestate.New(slog.Default())
-	if err := state.SetPrimary(nodestate.PrimaryStarting); err != nil {
-		t.Fatal(err)
-	}
-	if err := state.SetPrimary(nodestate.PrimaryActive); err != nil {
-		t.Fatal(err)
-	}
-
-	srv := &Server{
-		logger: slog.Default(),
-		state:  state,
-		chunkBuffer: newChunkBuffer(
-			slog.Default(), state, store, "node-a", 0, 0, nil,
-		),
-		replicas:      NewReplicas(),
-		followStreams: make(map[string]*followSession),
-	}
+	srv := newChunkBufferTestServer(t, storage.NewMemoryStore())
 
 	// Buffer a record so the flush has work to do.
 	record := &proto.Record{Revision: 1, Key: []byte("key"), Value: []byte("val")}
@@ -155,8 +146,8 @@ func TestGracefulDrainActivePrimary(t *testing.T) {
 		t.Fatalf("GracefulDrain error: %v", err)
 	}
 
-	if state.Primary() != nodestate.PrimaryDraining {
-		t.Fatalf("expected draining, got %s", state.Primary())
+	if srv.state.Primary() != nodestate.PrimaryDraining {
+		t.Fatalf("expected draining, got %s", srv.state.Primary())
 	}
 
 	// Verify chunk buffer was flushed.
@@ -171,23 +162,7 @@ func TestGracefulDrainActivePrimary(t *testing.T) {
 // shutdown of a Primary node.
 func TestGracefulShutdownFlushesBeforeDeregister(t *testing.T) {
 	store := storage.NewMemoryStore()
-	state := nodestate.New(slog.Default())
-	if err := state.SetPrimary(nodestate.PrimaryStarting); err != nil {
-		t.Fatal(err)
-	}
-	if err := state.SetPrimary(nodestate.PrimaryActive); err != nil {
-		t.Fatal(err)
-	}
-
-	srv := &Server{
-		logger: slog.Default(),
-		state:  state,
-		chunkBuffer: newChunkBuffer(
-			slog.Default(), state, store, "node-a", 0, 0, nil,
-		),
-		replicas:      NewReplicas(),
-		followStreams: make(map[string]*followSession),
-	}
+	srv := newChunkBufferTestServer(t, store)
 
 	// Buffer multiple records.
 	records := []*proto.Record{
@@ -219,23 +194,21 @@ func TestGracefulShutdownFlushesBeforeDeregister(t *testing.T) {
 	}
 
 	// State should be Draining.
-	if state.Primary() != nodestate.PrimaryDraining {
-		t.Fatalf("expected draining, got %s", state.Primary())
+	if srv.state.Primary() != nodestate.PrimaryDraining {
+		t.Fatalf("expected draining, got %s", srv.state.Primary())
 	}
 }
 
+// TestGracefulDrainNoOpForReplica checks that replicas need no chunk buffer.
 func TestGracefulDrainNoOpForReplica(t *testing.T) {
-	state := nodestate.New(slog.Default())
-	srv := &Server{
-		logger: slog.Default(),
-		state:  state,
-	}
+	srv := newTestServer(t, nodestate.New(slog.Default()), 0, 0)
 
 	if err := srv.GracefulDrain(context.Background()); err != nil {
 		t.Fatalf("GracefulDrain for replica should succeed: %v", err)
 	}
 }
 
+// TestGracefulDrainFromStarting covers shutdown during preflight.
 func TestGracefulDrainFromStarting(t *testing.T) {
 	store := storage.NewMemoryStore()
 	state := nodestate.New(slog.Default())
@@ -243,13 +216,8 @@ func TestGracefulDrainFromStarting(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	srv := &Server{
-		logger: slog.Default(),
-		state:  state,
-		chunkBuffer: newChunkBuffer(
-			slog.Default(), state, store, "node-a", 0, 0, nil,
-		),
-	}
+	srv := newTestServer(t, state, 0, 0)
+	srv.chunkBuffer = newChunkBuffer(srv.logger, state, store, "node-a", 0, 0, nil, srv.writeLease)
 
 	if err := srv.GracefulDrain(context.Background()); err != nil {
 		t.Fatalf("GracefulDrain error: %v", err)
@@ -260,6 +228,7 @@ func TestGracefulDrainFromStarting(t *testing.T) {
 	}
 }
 
+// TestResignLeadership checks that a drained Primary returns to Replica.
 func TestResignLeadership(t *testing.T) {
 	state := nodestate.New(slog.Default())
 	if err := state.SetPrimary(nodestate.PrimaryStarting); err != nil {
@@ -283,6 +252,7 @@ func TestResignLeadership(t *testing.T) {
 	}
 }
 
+// TestResignLeadershipRequiresDraining prevents an Active Primary from skipping drain.
 func TestResignLeadershipRequiresDraining(t *testing.T) {
 	state := nodestate.New(slog.Default())
 	if err := state.SetPrimary(nodestate.PrimaryStarting); err != nil {

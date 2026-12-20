@@ -48,6 +48,7 @@ type clusterOptions struct {
 	cleanupStrategy      string
 	cleanupBatchSize     int
 	cleanupBatchInterval string
+	primaryPriorTimeout  time.Duration
 	// noServerToken leaves NETSY_SERVER_TOKEN_PATH unset, so a restarted
 	// Elector waits for its old record to time out.
 	noServerToken bool
@@ -89,6 +90,9 @@ func newCluster(t *testing.T, opts clusterOptions) *cluster {
 	}
 	if opts.quorum == 0 {
 		opts.quorum = -1
+	}
+	if opts.primaryPriorTimeout == 0 {
+		opts.primaryPriorTimeout = time.Second
 	}
 	if opts.thresholdRecords == 0 {
 		opts.thresholdRecords = 20
@@ -163,7 +167,7 @@ func (c *cluster) writeConfig() {
 		},
 		"heartbeat_interval": "500ms",
 		"elector": map[string]any{
-			"degradation_count": 2, "deregistration_timeout": "3m", "primary_prior_timeout": "1s",
+			"degradation_count": 2, "deregistration_timeout": "3m", "primary_prior_timeout": c.opts.primaryPriorTimeout.String(),
 		},
 		"replication": map[string]any{
 			"quorum": c.opts.quorum, "degradation_count": 2,
@@ -644,7 +648,7 @@ func (n *node) logContains(s string) bool {
 // bulk delete requests, and can make deletes fail.
 type faultProxy struct {
 	srv         *httptest.Server
-	mode        atomic.Value // "", "key-errors" or "server-error"
+	mode        atomic.Value // "", "key-errors", "server-error" or "elector-outage"
 	lists       atomic.Int64
 	bulkDeletes atomic.Int64
 }
@@ -659,6 +663,10 @@ func newFaultProxy(t *testing.T, upstream string) *faultProxy {
 	p.mode.Store("")
 	rp := httputil.NewSingleHostReverseProxy(u)
 	p.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if p.mode.Load() == "elector-outage" && strings.HasSuffix(r.URL.Path, "/leader/elector.json") && r.Method == http.MethodPut {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
 		_, isBulkDelete := r.URL.Query()["delete"]
 		isBulkDelete = isBulkDelete && r.Method == http.MethodPost
 		if r.Method == http.MethodGet && r.URL.Query().Get("list-type") != "" {
@@ -689,7 +697,7 @@ func newFaultProxy(t *testing.T, upstream string) *faultProxy {
 // URL returns the proxy's endpoint.
 func (p *faultProxy) URL() string { return p.srv.URL }
 
-// setMode sets the delete fault mode; "" passes requests through.
+// setMode selects a storage fault; "" passes requests through.
 func (p *faultProxy) setMode(mode string) { p.mode.Store(mode) }
 
 // writeKeyErrors answers a DeleteObjects request with an AccessDenied

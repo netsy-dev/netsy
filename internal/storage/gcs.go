@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strconv"
 
 	gcsstorage "cloud.google.com/go/storage"
 	"google.golang.org/api/googleapi"
@@ -91,14 +92,20 @@ func (p *gcsProvider) Put(ctx context.Context, key string, data []byte) error {
 // PutIfMatch stores an object only if the ETag matches.
 // Returns ErrPrecondition when the precondition is not met.
 func (p *gcsProvider) PutIfMatch(ctx context.Context, key string, data []byte, etag string) error {
+	_, err := p.PutIfMatchETag(ctx, key, data, etag)
+	return err
+}
+
+// PutIfMatchETag returns the generation from the completed conditional GCS upload.
+func (p *gcsProvider) PutIfMatchETag(ctx context.Context, key string, data []byte, etag string) (string, error) {
 	obj := p.client.Bucket(p.config.Storage.BucketName).Object(key)
 
 	if etag == "" {
 		obj = obj.If(gcsstorage.Conditions{DoesNotExist: true})
 	} else {
-		var generation int64
-		if _, err := fmt.Sscanf(etag, "%d", &generation); err != nil {
-			return fmt.Errorf("failed to parse etag as generation: %w", err)
+		generation, err := strconv.ParseInt(etag, 10, 64)
+		if err != nil || generation <= 0 {
+			return "", ErrPrecondition
 		}
 		obj = obj.If(gcsstorage.Conditions{GenerationMatch: generation})
 	}
@@ -112,21 +119,25 @@ func (p *gcsProvider) PutIfMatch(ctx context.Context, key string, data []byte, e
 
 	if _, err := io.Copy(w, bytes.NewReader(data)); err != nil {
 		_ = w.Close()
-		if errors.Is(err, gcsstorage.ErrObjectNotExist) {
-			return ErrPrecondition
+		if isGCSPreconditionError(err) || errors.Is(err, gcsstorage.ErrObjectNotExist) {
+			return "", ErrPrecondition
 		}
-		return fmt.Errorf("failed to write data to GCS: %w", err)
+		return "", fmt.Errorf("failed to write data to GCS: %w", err)
 	}
 
 	if err := w.Close(); err != nil {
-		if isGCSPreconditionError(err) {
-			return ErrPrecondition
+		if isGCSPreconditionError(err) || errors.Is(err, gcsstorage.ErrObjectNotExist) {
+			return "", ErrPrecondition
 		}
-		return fmt.Errorf("failed to close GCS writer: %w", err)
+		return "", fmt.Errorf("failed to close GCS writer: %w", err)
+	}
+	attrs := w.Attrs()
+	if attrs == nil || attrs.Generation <= 0 {
+		return "", fmt.Errorf("conditional GCS upload returned no generation")
 	}
 
 	p.logger.Debug("conditional object uploaded to GCS", "key", key, "bucket", p.config.Storage.BucketName)
-	return nil
+	return strconv.FormatInt(attrs.Generation, 10), nil
 }
 
 // GetStream retrieves an object as a stream.

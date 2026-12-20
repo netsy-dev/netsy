@@ -20,8 +20,10 @@ type stubDB struct {
 	revision int64
 }
 
+// LatestRevision supplies the revision advertised in the heartbeat.
 func (d *stubDB) LatestRevision() (int64, error) { return d.revision, nil }
 
+// TestBuildNodeState checks the identity, health and revision sent to peers.
 func TestBuildNodeState(t *testing.T) {
 	state := nodestate.New(slog.Default())
 	db := &stubDB{revision: 42}
@@ -54,6 +56,7 @@ func TestBuildNodeState(t *testing.T) {
 	}
 }
 
+// newTestSender constructs a sender without starting the heartbeat loop.
 func newTestSender(nodeID string, state *nodestate.State) *Sender {
 	mgr := peerclient.NewManager(slog.Default(), nodeID, nil, state)
 	return NewSender(
@@ -68,6 +71,8 @@ func newTestSender(nodeID string, state *nodestate.State) *Sender {
 	)
 }
 
+// TestPrimaryChangeResetsLastReceipt ensures an old receipt cannot suppress
+// the first heartbeat to a replacement Primary.
 func TestPrimaryChangeResetsLastReceipt(t *testing.T) {
 	state := nodestate.New(slog.Default())
 	s := newTestSender("test-node", state)
@@ -90,6 +95,7 @@ func TestPrimaryChangeResetsLastReceipt(t *testing.T) {
 	}
 }
 
+// TestSendToPrimarySkippedWhenElectorEqualsPrimary covers local forwarding.
 func TestSendToPrimarySkippedWhenElectorEqualsPrimary(t *testing.T) {
 	state := nodestate.New(slog.Default())
 	s := newTestSender("test-node", state)
@@ -105,6 +111,7 @@ func TestSendToPrimarySkippedWhenElectorEqualsPrimary(t *testing.T) {
 	s.sendToPrimaryIfNeeded(context.Background())
 }
 
+// TestSendToPrimarySkippedWhenThisNodeIsPrimary checks that nodes skip self-dials.
 func TestSendToPrimarySkippedWhenThisNodeIsPrimary(t *testing.T) {
 	state := nodestate.New(slog.Default())
 	s := newTestSender("this-node", state)
@@ -118,6 +125,7 @@ func TestSendToPrimarySkippedWhenThisNodeIsPrimary(t *testing.T) {
 	s.sendToPrimaryIfNeeded(context.Background())
 }
 
+// TestSendToPrimarySkippedWhenRecentReceipt checks that a receipt covers one cadence.
 func TestSendToPrimarySkippedWhenRecentReceipt(t *testing.T) {
 	state := nodestate.New(slog.Default())
 	s := newTestSender("test-node", state)
@@ -145,23 +153,6 @@ func TestSendToPrimarySkippedWhenRecentReceipt(t *testing.T) {
 	}
 }
 
-func TestSendToElectorSetsLastReceiptWhenSameNode(t *testing.T) {
-	state := nodestate.New(slog.Default())
-	s := newTestSender("test-node", state)
-
-	// Set Elector == Primary.
-	state.SetClusterState(nodestate.ClusterState{
-		Elector: nodestate.NodeInfo{NodeID: "same-node"},
-		Primary: nodestate.NodeInfo{NodeID: "same-node"},
-	})
-
-	// No elector client is connected so the heartbeat won't actually
-	// be sent, but we can verify the sameNode marking logic doesn't
-	// panic. The lastReceiptSent won't be set because client is nil
-	// (returns early).
-	s.sendToElector(context.Background())
-}
-
 // TestDegradeSelfTransitionsHealth verifies explicit self-degradation updates
 // the node health state.
 func TestDegradeSelfTransitionsHealth(t *testing.T) {
@@ -178,9 +169,9 @@ func TestDegradeSelfTransitionsHealth(t *testing.T) {
 	}
 }
 
-// TestDegradeSelfInvokesPrimaryCallback verifies that the self-degradation
-// callback is called when the degraded node is in a Primary state.
-func TestDegradeSelfInvokesPrimaryCallback(t *testing.T) {
+// TestElectorLossKeepsPrimaryHealthy exercises failed local heartbeat RPCs
+// after a node holding both roles loses Elector leadership.
+func TestElectorLossKeepsPrimaryHealthy(t *testing.T) {
 	state := nodestate.New(slog.Default())
 	if err := state.SetHealth(nodestate.HealthHealthy); err != nil {
 		t.Fatal(err)
@@ -194,37 +185,12 @@ func TestDegradeSelfInvokesPrimaryCallback(t *testing.T) {
 
 	s := newTestSender("test-node", state)
 
-	called := false
-	s.SetPrimarySelfDegradeFunc(func() {
-		called = true
-	})
-
-	s.degradeSelf("elector heartbeat failed", nil)
-
-	if !called {
-		t.Fatal("expected primary self-degrade callback to be invoked")
-	}
-}
-
-// TestDegradeSelfSkipsCallbackForReplica verifies that the self-degradation
-// callback is not called when the degraded node is a Replica.
-func TestDegradeSelfSkipsCallbackForReplica(t *testing.T) {
-	state := nodestate.New(slog.Default())
-	if err := state.SetHealth(nodestate.HealthHealthy); err != nil {
+	s.peers.SetLocalElectorServer(&proto.UnimplementedElectorServer{})
+	if err := s.peers.ConnectElector("test-node", ""); err != nil {
 		t.Fatal(err)
 	}
-
-	s := newTestSender("test-node", state)
-
-	called := false
-	s.SetPrimarySelfDegradeFunc(func() {
-		called = true
-	})
-
-	s.degradeSelf("elector heartbeat failed", nil)
-
-	if called {
-		t.Fatal("expected primary self-degrade callback NOT to be invoked for replica")
+	if s.sendToElector(t.Context()) || state.Health() != nodestate.HealthHealthy {
+		t.Fatal("expected failed heartbeat and a healthy Primary")
 	}
 }
 
@@ -270,7 +236,9 @@ func TestRecoverIfCaughtUp(t *testing.T) {
 			}
 			state.SetClusterState(nodestate.ClusterState{Primary: nodestate.NodeInfo{NodeID: primaryID}})
 			s := newTestSender("test-node", state)
-			s.degradeSelf("primary heartbeat failed after retry", nil)
+			if err := state.SetHealth(nodestate.HealthDegraded); err != nil {
+				t.Fatal(err)
+			}
 			if tt.enable {
 				s.EnableRecovery(func() bool { return tt.caughtUp })
 			}

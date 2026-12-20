@@ -15,7 +15,6 @@ import (
 	"github.com/netsy-dev/netsy/internal/localdb"
 	"github.com/netsy-dev/netsy/internal/nodestate"
 	"github.com/netsy-dev/netsy/internal/proto"
-	"github.com/netsy-dev/netsy/internal/storage"
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	googlepb "google.golang.org/protobuf/proto"
 )
@@ -68,9 +67,6 @@ func (ps *Server) LeaderTxn(ctx context.Context, r *pb.TxnRequest) (record *prot
 	txnStart := time.Now()
 	var rangeResp *pb.RangeResponse
 	var inserted *proto.Record
-	if err := ps.requireActivePrimary(); err != nil {
-		return nil, nil, err
-	}
 	// Serialize all leader transaction processing, but do not admit work whose
 	// client request has already timed out while waiting behind another write.
 	select {
@@ -78,6 +74,13 @@ func (ps *Server) LeaderTxn(ctx context.Context, r *pb.TxnRequest) (record *prot
 		defer func() { <-ps.leaderTxnGate }()
 	case <-ctx.Done():
 		return nil, nil, ctx.Err()
+	}
+	// The preceding transaction may have put the Primary into Draining.
+	if err := ps.requireActivePrimary(); err != nil {
+		return nil, nil, err
+	}
+	if err := ps.writeLease.check(); err != nil {
+		return nil, nil, err
 	}
 	// Validate and parse request
 	record, err = ParseTxnRequest(r)
@@ -216,12 +219,21 @@ func (ps *Server) executeObjectStorageTxn(ctx context.Context, tx *localdb.Tx, r
 	writeCtx, cancel := context.WithTimeout(context.Background(), objectStorageWriteTimeout)
 	defer cancel()
 	start := time.Now()
-	err = ps.writeChunk(writeCtx, key, data)
+	attempted, err := ps.writeChunk(writeCtx, key, data)
 	ps.chunkBuffer.finishSyncWrite(buffered, err, time.Since(start))
 	if err != nil {
 		_ = tx.Rollback()
+		// Until the first PUT there is no ambiguous upload to recover.
+		if !attempted {
+			return err
+		}
 		ps.startObjectStorageRecovery(key, data, err)
 		return fmt.Errorf("object storage upload failed: %w", err)
+	}
+	ps.logger.Debug("object_storage_write", "key", key, "kind", "chunk", "mode", "sync")
+	if err := ps.writeLease.check(); err != nil {
+		_ = tx.Rollback()
+		return err
 	}
 	// Commit SQLite transaction. If the commit fails after the record is
 	// already durable in object storage, the state is ambiguous — transition
@@ -309,7 +321,11 @@ func (ps *Server) executeQuorumTxn(ctx context.Context, tx *localdb.Tx, record *
 		return errQuorumNotMet
 	}
 
-	// Quorum met — commit SQLite transaction.
+	// Receipts may arrive after the lease expires.
+	if err := ps.writeLease.check(); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		ps.syncRevision = record.Revision
 		return fmt.Errorf("failed to commit quorum transaction: %w", err)
@@ -371,20 +387,15 @@ func (ps *Server) startObjectStorageRecovery(key string, data []byte, cause erro
 	go func() {
 		backoff := time.Second
 		for {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			start := time.Now()
-			err := storage.PutIfAbsent(ctx, ps.storageClient, key, data)
-			if ps.storageMetrics != nil {
-				ps.storageMetrics.ObserveWrite("chunk", "sync", int64(len(data)), time.Since(start), err)
-			}
+			ctx, cancel := context.WithTimeout(context.Background(), objectStorageWriteTimeout)
+			err := ps.writeChunkIfMissing(ctx, key, data)
 			cancel()
 
 			if err == nil {
 				ps.logger.Info("object storage recovery upload succeeded, resigning leadership",
 					"key", key,
 				)
-				// Transition Draining -> Replica to give up leadership.
-				if err := ps.state.SetPrimary(nodestate.PrimaryReplica); err != nil {
+				if err := ps.ResignLeadership(); err != nil {
 					ps.logger.Error("failed to transition to replica after recovery",
 						"error", err,
 					)
@@ -392,6 +403,9 @@ func (ps *Server) startObjectStorageRecovery(key string, data []byte, cause erro
 				return
 			}
 
+			if ps.writeLease.check() != nil {
+				return
+			}
 			ps.logger.Warn("object storage recovery upload failed, retrying",
 				"key", key,
 				"backoff", backoff,
@@ -399,12 +413,7 @@ func (ps *Server) startObjectStorageRecovery(key string, data []byte, cause erro
 			)
 
 			time.Sleep(backoff)
-			if backoff < objectStorageRecoveryMaxBackoff {
-				backoff *= 2
-				if backoff > objectStorageRecoveryMaxBackoff {
-					backoff = objectStorageRecoveryMaxBackoff
-				}
-			}
+			backoff = min(2*backoff, objectStorageRecoveryMaxBackoff)
 		}
 	}()
 }

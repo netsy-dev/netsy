@@ -341,6 +341,7 @@ type ClusterState struct {
 	// s3lect leadership term of the Elector. Nodes reject pushes with a lower
 	// term than they have seen. 0 if the Elector doesn't send one.
 	ElectorTerm   uint64 `protobuf:"varint,4,opt,name=elector_term,json=electorTerm,proto3" json:"elector_term,omitempty"`
+	PrimaryTerm   uint64 `protobuf:"varint,5,opt,name=primary_term,json=primaryTerm,proto3" json:"primary_term,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -403,6 +404,13 @@ func (x *ClusterState) GetElectorTerm() uint64 {
 	return 0
 }
 
+func (x *ClusterState) GetPrimaryTerm() uint64 {
+	if x != nil {
+		return x.PrimaryTerm
+	}
+	return 0
+}
+
 var File_proto_state_proto protoreflect.FileDescriptor
 
 const file_proto_state_proto_rawDesc = "" +
@@ -419,13 +427,14 @@ const file_proto_state_proto_rawDesc = "" +
 	"\bNodeInfo\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12\x1b\n" +
 	"\tmember_id\x18\x02 \x01(\x04R\bmemberId\x124\n" +
-	"\x16peer_advertise_address\x18\x03 \x01(\tR\x14peerAdvertiseAddress\"\xa6\x01\n" +
+	"\x16peer_advertise_address\x18\x03 \x01(\tR\x14peerAdvertiseAddress\"\xc9\x01\n" +
 	"\fClusterState\x12)\n" +
 	"\aelector\x18\x01 \x01(\v2\x0f.netsy.NodeInfoR\aelector\x12)\n" +
 	"\aprimary\x18\x02 \x01(\v2\x0f.netsy.NodeInfoR\aprimary\x12\x1d\n" +
 	"\n" +
 	"node_count\x18\x03 \x01(\x05R\tnodeCount\x12!\n" +
-	"\felector_term\x18\x04 \x01(\x04R\velectorTerm*^\n" +
+	"\felector_term\x18\x04 \x01(\x04R\velectorTerm\x12!\n" +
+	"\fprimary_term\x18\x05 \x01(\x04R\vprimaryTerm*^\n" +
 	"\vHealthState\x12\x12\n" +
 	"\x0eHEALTH_UNKNOWN\x10\x00\x12\x12\n" +
 	"\x0eHEALTH_LOADING\x10\x01\x12\x12\n" +

@@ -24,32 +24,35 @@ func (ps *Server) marshalSyncChunk(records []*pb.Record) (key string, data []byt
 	return datastore.MarshalChunkBatch(records, ps.config.NodeID)
 }
 
-// writeChunk creates an encoded chunk file in object storage, retrying once
-// on failure. The retry accepts an existing object with identical contents,
-// since a first attempt reported as failed may still have been stored.
-func (ps *Server) writeChunk(ctx context.Context, key string, data []byte) error {
+// writeChunk creates an encoded chunk in object storage, checking the write
+// lease before each attempt. If the first PUT fails, writeChunk retries once
+// while the lease is valid. The retry accepts an existing object with identical
+// contents because the first PUT may have succeeded despite reporting an error.
+//
+// attempted is false only if the lease blocked the first PUT. In that case
+// the caller can roll back without starting storage recovery.
+func (ps *Server) writeChunk(ctx context.Context, key string, data []byte) (attempted bool, err error) {
+	if err := ps.writeLease.check(); err != nil {
+		return false, err
+	}
 	start := time.Now()
-	err := ps.storageClient.PutIfMatch(ctx, key, data, "")
-	if err != nil {
-		ps.logger.Debug("first upload attempt failed, retrying once", "error", err, "key", key)
-		if ps.retryMetrics != nil {
-			ps.retryMetrics.Inc("object_storage_write")
-		}
-		err = storage.PutIfAbsent(ctx, ps.storageClient, key, data)
-		if err != nil {
-			if ps.storageMetrics != nil {
-				ps.storageMetrics.ObserveWrite("chunk", "sync", int64(len(data)), time.Since(start), err)
-			}
-			return fmt.Errorf("object storage upload failed after retry: %w", err)
-		}
-		ps.logger.Info("object storage upload succeeded on retry", "key", key)
-	}
-
 	if ps.storageMetrics != nil {
-		ps.storageMetrics.ObserveWrite("chunk", "sync", int64(len(data)), time.Since(start), nil)
+		defer func() {
+			ps.storageMetrics.ObserveWrite("chunk", "sync", int64(len(data)), time.Since(start), err)
+		}()
 	}
-	ps.logger.Debug("object_storage_write", "key", key, "kind", "chunk", "mode", "sync")
-	return nil
+	err = ps.storageClient.PutIfMatch(ctx, key, data, "")
+	if err == nil {
+		return true, nil
+	}
+	if leaseErr := ps.writeLease.check(); leaseErr != nil {
+		return true, fmt.Errorf("upload failed: %w; retry blocked: %w", err, leaseErr)
+	}
+	ps.logger.Debug("first upload attempt failed, retrying once", "error", err, "key", key)
+	if ps.retryMetrics != nil {
+		ps.retryMetrics.Inc("object_storage_write")
+	}
+	return true, storage.PutIfAbsent(ctx, ps.storageClient, key, data)
 }
 
 // writeRecordIfMissing ensures a record's chunk file exists in object storage,
@@ -59,19 +62,21 @@ func (ps *Server) writeRecordIfMissing(ctx context.Context, record *pb.Record) e
 	if err != nil {
 		return err
 	}
-	start := time.Now()
-	if err := storage.PutIfAbsent(ctx, ps.storageClient, key, data); err != nil {
-		if ps.storageMetrics != nil {
-			ps.storageMetrics.ObserveWrite("chunk", "sync", int64(len(data)), time.Since(start), err)
-		}
+	return ps.writeChunkIfMissing(ctx, key, data)
+}
+
+// writeChunkIfMissing writes an encoded chunk during preflight or recovery.
+// An existing chunk counts as success only if its contents match. Without a
+// valid write lease, it returns before contacting storage or recording a write
+// attempt in the storage metrics.
+func (ps *Server) writeChunkIfMissing(ctx context.Context, key string, data []byte) error {
+	if err := ps.writeLease.check(); err != nil {
 		return err
 	}
+	start := time.Now()
+	err := storage.PutIfAbsent(ctx, ps.storageClient, key, data)
 	if ps.storageMetrics != nil {
-		ps.storageMetrics.ObserveWrite("chunk", "sync", int64(len(data)), time.Since(start), nil)
+		ps.storageMetrics.ObserveWrite("chunk", "sync", int64(len(data)), time.Since(start), err)
 	}
-	ps.logger.Debug("record durable in object storage",
-		"revision", record.Revision,
-		"key", key,
-	)
-	return nil
+	return err
 }

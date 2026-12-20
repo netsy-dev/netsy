@@ -21,6 +21,7 @@ type ClusterState struct {
 	Elector     NodeInfo
 	ElectorTerm uint64
 	Primary     NodeInfo
+	PrimaryTerm uint64
 	NodeCount   int
 }
 
@@ -42,6 +43,7 @@ func (s *State) SetClusterState(cs ClusterState) {
 		"elector_peer_addr", cs.Elector.PeerAdvertiseAddr,
 		"elector_term", cs.ElectorTerm,
 		"primary_node_id", cs.Primary.NodeID,
+		"primary_term", cs.PrimaryTerm,
 		"primary_peer_addr", cs.Primary.PeerAdvertiseAddr,
 	)
 }

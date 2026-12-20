@@ -35,6 +35,11 @@ func (s *scopedStorage) PutIfMatch(ctx context.Context, key string, data []byte,
 	return s.underlying.PutIfMatch(ctx, s.prefix+key, data, etag)
 }
 
+// PutIfMatchETag conditionally writes the prefixed key and returns its new ETag.
+func (s *scopedStorage) PutIfMatchETag(ctx context.Context, key string, data []byte, etag string) (string, error) {
+	return s.underlying.PutIfMatchETag(ctx, s.prefix+key, data, etag)
+}
+
 func (s *scopedStorage) GetStream(ctx context.Context, key string) (io.ReadCloser, error) {
 	return s.underlying.GetStream(ctx, s.prefix+key)
 }

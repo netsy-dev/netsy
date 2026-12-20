@@ -320,6 +320,7 @@ func newPrimaryPreflightTestServer(
 	t.Helper()
 
 	srv := &Server{
+		writeLease:    heldLease(),
 		logger:        slog.Default(),
 		config:        cfg,
 		db:            db,

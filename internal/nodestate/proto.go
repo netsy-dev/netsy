@@ -100,6 +100,7 @@ func ClusterStateToProto(cs ClusterState) *proto.ClusterState {
 			PeerAdvertiseAddress: cs.Elector.PeerAdvertiseAddr,
 		},
 		ElectorTerm: cs.ElectorTerm,
+		PrimaryTerm: cs.PrimaryTerm,
 		NodeCount:   int32(cs.NodeCount),
 	}
 	if cs.Primary.NodeID != "" {
@@ -123,6 +124,7 @@ func ClusterStateFromProto(cs *proto.ClusterState) ClusterState {
 			PeerAdvertiseAddr: cs.GetElector().GetPeerAdvertiseAddress(),
 		},
 		ElectorTerm: cs.GetElectorTerm(),
+		PrimaryTerm: cs.GetPrimaryTerm(),
 		NodeCount:   int(cs.GetNodeCount()),
 	}
 	if cs.GetPrimary() != nil {

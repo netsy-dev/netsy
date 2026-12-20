@@ -27,10 +27,10 @@ import (
 // to Replica.
 type PrimaryChangeFunc func(isPrimary bool)
 
-// LocalElectorServer is the subset of proto.ElectorServer needed to
-// serve heartbeats locally when this node is the Elector.
+// LocalElectorServer handles heartbeats and cluster state queries on the Elector itself.
 type LocalElectorServer interface {
 	SendHeartbeat(context.Context, *proto.NodeState) (*emptypb.Empty, error)
+	GetClusterState(context.Context, *emptypb.Empty) (*proto.ClusterState, error)
 }
 
 // Manager owns the outbound gRPC connections to the current Elector and
@@ -92,6 +92,9 @@ func (m *Manager) ApplyClusterState(ctx context.Context, cs nodestate.ClusterSta
 	defer m.applyMu.Unlock()
 
 	old := m.state.ClusterState()
+	if cs.ElectorTerm < old.ElectorTerm || cs.PrimaryTerm < old.PrimaryTerm {
+		return
+	}
 	m.state.SetClusterState(cs)
 
 	wasPrimary := old.Primary.NodeID == m.nodeID
@@ -214,6 +217,7 @@ func (m *Manager) Close() {
 	}
 }
 
+// dialNode opens a TLS client and returns its connection for the caller to close.
 func (m *Manager) dialNode(addr string) (proto.NodeClient, *grpc.ClientConn, error) {
 	if m.tlsConfig == nil {
 		return nil, nil, fmt.Errorf("peer TLS config not set")

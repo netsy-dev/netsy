@@ -17,6 +17,7 @@ import (
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 )
 
+// TestRequiredReceipts counts the replicas needed in addition to the Primary.
 func TestRequiredReceipts(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -47,6 +48,7 @@ func TestRequiredReceipts(t *testing.T) {
 	}
 }
 
+// TestSelectTxnPath checks when membership permits a quorum write.
 func TestSelectTxnPath(t *testing.T) {
 	tests := []struct {
 		name             string
@@ -77,6 +79,7 @@ func TestSelectTxnPath(t *testing.T) {
 	}
 }
 
+// TestReceiptCollectorCompletesOnThreshold checks that the last required receipt wakes the writer.
 func TestReceiptCollectorCompletesOnThreshold(t *testing.T) {
 	c := newReceiptCollector(42, 2)
 
@@ -96,6 +99,7 @@ func TestReceiptCollectorCompletesOnThreshold(t *testing.T) {
 	}
 }
 
+// TestReceiptCollectorDeduplicatesReceipts counts each replica only once.
 func TestReceiptCollectorDeduplicatesReceipts(t *testing.T) {
 	c := newReceiptCollector(42, 2)
 
@@ -111,6 +115,7 @@ func TestReceiptCollectorDeduplicatesReceipts(t *testing.T) {
 	}
 }
 
+// TestReceiptCollectorTimeout checks that missing receipts bound the wait.
 func TestReceiptCollectorTimeout(t *testing.T) {
 	c := newReceiptCollector(42, 2)
 
@@ -121,6 +126,7 @@ func TestReceiptCollectorTimeout(t *testing.T) {
 	}
 }
 
+// TestReceiptCollectorUnackedQuorumNodeIDs identifies replicas to degrade on timeout.
 func TestReceiptCollectorUnackedQuorumNodeIDs(t *testing.T) {
 	c := newReceiptCollector(42, 2)
 
@@ -165,6 +171,7 @@ func TestReceiptCollectorUnackedQuorumNodeIDs(t *testing.T) {
 	}
 }
 
+// TestReceiptCollectorIgnoresReceiptAfterDone checks that late receipts cannot change a result.
 func TestReceiptCollectorIgnoresReceiptAfterDone(t *testing.T) {
 	c := newReceiptCollector(42, 1)
 
@@ -214,6 +221,7 @@ func TestQuorumRollbackAndRetryViaPath1(t *testing.T) {
 	state.SetClusterState(nodestate.ClusterState{NodeCount: 3})
 
 	srv := &Server{
+		writeLease:           heldLease(),
 		logger:               slog.Default(),
 		config:               cfg,
 		db:                   db,
@@ -224,7 +232,7 @@ func TestQuorumRollbackAndRetryViaPath1(t *testing.T) {
 		leaderTxnGate:        make(chan struct{}, 1),
 		quorumReceiptTimeout: 10 * time.Millisecond,
 	}
-	srv.chunkBuffer = newChunkBuffer(slog.Default(), state, store, cfg.NodeID, 0, 0, nil)
+	srv.chunkBuffer = newChunkBuffer(slog.Default(), state, store, cfg.NodeID, 0, 0, nil, srv.writeLease)
 	if err := srv.initializeRevisionCounter(); err != nil {
 		t.Fatalf("initializeRevisionCounter() error = %v", err)
 	}

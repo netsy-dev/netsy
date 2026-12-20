@@ -47,18 +47,29 @@ func newChunkBufferTestServer(t *testing.T, store storage.ObjectStorage) *Server
 		t.Fatalf("SetPrimary(Active) error = %v", err)
 	}
 
-	return &Server{
-		logger: slog.Default(),
-		state:  state,
-		chunkBuffer: newChunkBuffer(
-			slog.Default(),
-			state,
-			store,
-			"node-a",
-			0,
-			0,
-			nil,
-		),
+	srv := newTestServer(t, state, 0, 0)
+	srv.chunkBuffer = newChunkBuffer(srv.logger, state, store, "node-a", 0, 0, nil, srv.writeLease)
+	return srv
+}
+
+// TestFlushAfterDenial keeps committed records buffered until a fresh grant.
+func TestFlushAfterDenial(t *testing.T) {
+	store := &marshalFailStore{MemoryStore: storage.NewMemoryStore()}
+	srv := newChunkBufferTestServer(t, store)
+	b := srv.chunkBuffer
+	if err := b.bufferRecord(t.Context(), testReplicatedRecord(42, nil)); err != nil {
+		t.Fatal(err)
+	}
+	srv.writeLease.setDeadline(time.Time{})
+	if err := b.flush(t.Context(), "age"); !errors.Is(err, errWriteLeaseExpired) {
+		t.Fatalf("flush after denial: %v", err)
+	}
+	if store.calls != 0 || len(b.records) != 1 {
+		t.Fatalf("after denial: %d uploads, %d records", store.calls, len(b.records))
+	}
+	srv.writeLease.setDeadline(time.Now().Add(time.Hour))
+	if err := b.flush(t.Context(), "age"); err != nil || store.calls != 1 || len(b.records) != 0 {
+		t.Fatalf("after renewal: %d uploads, %d records, error %v", store.calls, len(b.records), err)
 	}
 }
 
@@ -174,6 +185,7 @@ type marshalFailStore struct {
 	calls     int
 }
 
+// PutIfMatch fails the first failCount attempts, then writes to memory.
 func (s *marshalFailStore) PutIfMatch(ctx context.Context, key string, data []byte, etag string) error {
 	s.calls++
 	if s.calls <= s.failCount {

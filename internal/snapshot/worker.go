@@ -38,6 +38,10 @@ type Worker struct {
 	storageClient storage.ObjectStorage
 	cleaner       *Cleaner
 
+	// checkWrite, when set, is called before each upload and stops it on
+	// error, so a Primary that may have been replaced doesn't write.
+	checkWrite func() error
+
 	// Channel for receiving snapshot requests
 	requestCh chan SnapshotRequest
 
@@ -74,6 +78,12 @@ func NewWorker(logger *slog.Logger, config *config.Config, db localdb.Database, 
 		ctx:            ctx,
 		cancel:         cancel,
 	}
+}
+
+// SetWriteCheck sets a function called before each snapshot upload that
+// stops the upload when it returns an error. Must be called before Start.
+func (w *Worker) SetWriteCheck(fn func() error) {
+	w.checkWrite = fn
 }
 
 // Start begins the snapshot worker goroutine
@@ -262,6 +272,13 @@ func (w *Worker) createSnapshot(upToRevision int64) {
 	var uploadBytes int64
 	if fi, statErr := os.Stat(tempFilePath); statErr == nil {
 		uploadBytes = fi.Size()
+	}
+	if w.checkWrite != nil {
+		if err := w.checkWrite(); err != nil {
+			w.logger.Warn("snapshot upload skipped", "key", snapshotKey, "error", err)
+			w.observeSnapshot("error", snapshotStart)
+			return
+		}
 	}
 	uploadStart := time.Now()
 	err = datastore.Upload(w.ctx, w.storageClient, snapshotKey, tempFilePath)

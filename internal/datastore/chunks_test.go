@@ -31,6 +31,11 @@ func (m *mockStorage) PutIfMatch(ctx context.Context, key string, data []byte, e
 	return nil
 }
 
+// PutIfMatchETag is not used by chunk listing tests.
+func (m *mockStorage) PutIfMatchETag(context.Context, string, []byte, string) (string, error) {
+	return "", fmt.Errorf("not implemented")
+}
+
 func (m *mockStorage) GetStream(ctx context.Context, key string) (io.ReadCloser, error) {
 	return nil, fmt.Errorf("not implemented")
 }

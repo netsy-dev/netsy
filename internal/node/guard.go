@@ -15,8 +15,8 @@ import (
 //
 // Every s3lect claim of the Elector lockfile gets a higher term than the
 // last, and only one Node can hold each term. A push with a lower term
-// than the highest seen comes from an Elector that was paused or
-// partitioned and replaced, whatever the clocks say. A push with the same
+// than the highest seen comes from an Elector that was partitioned
+// and replaced, whatever the clocks say. A push with the same
 // term from a different Node means two Nodes claim the same term, which
 // s3lect should never allow.
 //

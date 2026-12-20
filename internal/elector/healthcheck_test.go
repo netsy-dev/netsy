@@ -15,6 +15,7 @@ import (
 	"github.com/netsy-dev/netsy/internal/storage"
 )
 
+// newTestServer builds a local Elector with no automatic deregistration.
 func newTestServer(heartbeatInterval time.Duration, degradationCount int) *Server {
 	state := nodestate.New(slog.Default())
 	_ = state.SetElector(nodestate.ElectorLeader)
@@ -31,19 +32,25 @@ func newTestServer(heartbeatInterval time.Duration, degradationCount int) *Serve
 	)
 }
 
+// TestCheckNodeHealthMarksStaleNode checks that a delayed heartbeat degrades
+// a remote node but does not evict the healthy local Primary after a pause.
 func TestCheckNodeHealthMarksStaleNode(t *testing.T) {
 	srv := newTestServer(50*time.Millisecond, 2)
 	srv.nodeMap.SetReady()
+	if err := srv.state.SetHealth(nodestate.HealthHealthy); err != nil {
+		t.Fatal(err)
+	}
+	srv.state.SetClusterPrimary(nodestate.NodeInfo{NodeID: srv.localNodeID})
+	last := time.Now().Add(-200 * time.Millisecond)
+	for _, id := range []string{srv.localNodeID, "node-a"} {
+		srv.nodeMap.Add(NodeEntry{NodeID: id, LastHeartbeat: last, HealthState: nodestate.HealthHealthy})
+	}
 
-	srv.nodeMap.Add(NodeEntry{
-		NodeID:        "node-a",
-		MemberID:      1,
-		LastHeartbeat: time.Now().Add(-200 * time.Millisecond),
-		HealthState:   nodestate.HealthHealthy,
-	})
+	srv.checkNodeHealth(t.Context())
 
-	srv.checkNodeHealth(context.Background())
-
+	if got := srv.state.ClusterState().Primary.NodeID; got != srv.localNodeID {
+		t.Fatalf("Primary = %q, want %q", got, srv.localNodeID)
+	}
 	entry, ok := srv.nodeMap.Get("node-a")
 	if !ok {
 		t.Fatal("expected node-a to exist")
@@ -53,6 +60,7 @@ func TestCheckNodeHealthMarksStaleNode(t *testing.T) {
 	}
 }
 
+// TestCheckNodeHealthSkipsFreshNode keeps a node healthy within its heartbeat deadline.
 func TestCheckNodeHealthSkipsFreshNode(t *testing.T) {
 	srv := newTestServer(50*time.Millisecond, 2)
 	srv.nodeMap.SetReady()
@@ -75,6 +83,7 @@ func TestCheckNodeHealthSkipsFreshNode(t *testing.T) {
 	}
 }
 
+// TestCheckNodeHealthSkipsAlreadyDegraded checks that a stale node stays degraded.
 func TestCheckNodeHealthSkipsAlreadyDegraded(t *testing.T) {
 	srv := newTestServer(50*time.Millisecond, 2)
 	srv.nodeMap.SetReady()
@@ -97,6 +106,7 @@ func TestCheckNodeHealthSkipsAlreadyDegraded(t *testing.T) {
 	}
 }
 
+// TestCheckNodeHealthNotReadySkips prevents degradation during bootstrap.
 func TestCheckNodeHealthNotReadySkips(t *testing.T) {
 	srv := newTestServer(50*time.Millisecond, 2)
 
@@ -118,6 +128,7 @@ func TestCheckNodeHealthNotReadySkips(t *testing.T) {
 	}
 }
 
+// TestCheckNodeHealthDeregistersAfterTimeout checks removal after prolonged degradation.
 func TestCheckNodeHealthDeregistersAfterTimeout(t *testing.T) {
 	state := nodestate.New(slog.Default())
 	_ = state.SetElector(nodestate.ElectorLeader)
@@ -150,6 +161,7 @@ func TestCheckNodeHealthDeregistersAfterTimeout(t *testing.T) {
 	}
 }
 
+// TestCheckNodeHealthKeepsDegradedBeforeTimeout preserves registration during the grace period.
 func TestCheckNodeHealthKeepsDegradedBeforeTimeout(t *testing.T) {
 	state := nodestate.New(slog.Default())
 	_ = state.SetElector(nodestate.ElectorLeader)
@@ -185,6 +197,7 @@ func TestCheckNodeHealthKeepsDegradedBeforeTimeout(t *testing.T) {
 	}
 }
 
+// TestCheckNodeHealthClearsPrimaryOnDegradation checks that election remembers the old Primary.
 func TestCheckNodeHealthClearsPrimaryOnDegradation(t *testing.T) {
 	srv := newTestServer(50*time.Millisecond, 2)
 	srv.nodeMap.SetReady()
@@ -218,6 +231,7 @@ func TestCheckNodeHealthClearsPrimaryOnDegradation(t *testing.T) {
 	}
 }
 
+// TestCheckNodeHealthClearsPrimaryOnDeregistration covers removal of a degraded Primary.
 func TestCheckNodeHealthClearsPrimaryOnDeregistration(t *testing.T) {
 	state := nodestate.New(slog.Default())
 	_ = state.SetElector(nodestate.ElectorLeader)
@@ -269,6 +283,7 @@ func TestCheckNodeHealthClearsPrimaryOnDeregistration(t *testing.T) {
 	}
 }
 
+// TestCheckNodeHealthDoesNotClearNonPrimary checks that losing a replica leaves the Primary in place.
 func TestCheckNodeHealthDoesNotClearNonPrimary(t *testing.T) {
 	srv := newTestServer(50*time.Millisecond, 2)
 	srv.nodeMap.SetReady()

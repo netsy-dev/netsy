@@ -60,7 +60,14 @@ func (s *Server) checkNodeHealth(ctx context.Context) {
 	var toDegraded []string
 	var toDeregistered []string
 
+	// After a process pause this loop can run before the local heartbeat.
+	// Use local health rather than evicting a healthy Primary on the same
+	// node. Its independent storage lease still gates writes.
+	localHealthy := s.state.Health() == nodestate.HealthHealthy
 	s.nodeMap.ForEach(func(entry NodeEntry) {
+		if entry.NodeID == s.localNodeID && localHealthy {
+			return
+		}
 		if entry.HealthState != nodestate.HealthDegraded {
 			if now.Sub(entry.LastHeartbeat) >= degradationDeadline {
 				toDegraded = append(toDegraded, entry.NodeID)
@@ -73,6 +80,18 @@ func (s *Server) checkNodeHealth(ctx context.Context) {
 		}
 	})
 
+	// A partitioned Primary may still be renewing its lease. Keep routing
+	// to it and retry on the next health check, including on read errors.
+	primary := s.state.ClusterState().Primary.NodeID
+	for i, nodeID := range toDegraded {
+		if nodeID == primary {
+			lease, err := discovery.ReadPrimaryLease(ctx, s.store)
+			if err != nil || lease.Held() {
+				toDegraded = append(toDegraded[:i], toDegraded[i+1:]...)
+			}
+			break
+		}
+	}
 	for _, nodeID := range toDegraded {
 		s.logger.Warn("marking node degraded due to missed heartbeats",
 			"node_id", nodeID,
@@ -156,5 +175,5 @@ func (s *Server) clearPrimary(ctx context.Context, reason string) {
 		"reason", reason,
 	)
 	s.storePreviousPrimary(cs.Primary)
-	s.pushClusterState(ctx, nodestate.NodeInfo{})
+	s.pushClusterState(ctx, nodestate.NodeInfo{}, cs.PrimaryTerm)
 }

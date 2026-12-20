@@ -36,6 +36,7 @@ type chunkBuffer struct {
 	logger         *slog.Logger
 	state          chunkBufferState
 	storageClient  storage.ObjectStorage
+	lease          *writeLease
 	leaderID       string
 	mu             sync.Mutex
 	records        []*proto.Record
@@ -55,6 +56,7 @@ type chunkBuffer struct {
 	onWritten func()
 }
 
+// newChunkBuffer batches committed quorum writes under the Primary's lease.
 func newChunkBuffer(
 	logger *slog.Logger,
 	state chunkBufferState,
@@ -63,9 +65,11 @@ func newChunkBuffer(
 	thresholdSizeMB int,
 	thresholdAge time.Duration,
 	storageMetrics *metrics.ObjectStorageMetrics,
+	lease *writeLease,
 ) *chunkBuffer {
 	return &chunkBuffer{
 		logger:         logger,
+		lease:          lease,
 		state:          state,
 		storageClient:  storageClient,
 		leaderID:       leaderID,
@@ -130,6 +134,27 @@ func (b *chunkBuffer) setMetrics(m *Metrics) {
 	}
 }
 
+// drain waits for an in-flight upload and flushes any records appended since.
+// The caller holds the transaction gate so no new records can arrive.
+func (b *chunkBuffer) drain(ctx context.Context) error {
+	for {
+		if err := b.flush(ctx, "draining"); err != nil {
+			return err
+		}
+		b.mu.Lock()
+		empty := len(b.records) == 0
+		b.mu.Unlock()
+		if empty {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(chunkBufferLoopInterval):
+		}
+	}
+}
+
 // flush uploads the current chunk buffer as one chunk file. When a flush is
 // already in progress or the buffer is empty, it returns immediately.
 func (b *chunkBuffer) flush(ctx context.Context, trigger string) error {
@@ -157,6 +182,9 @@ func (b *chunkBuffer) flush(ctx context.Context, trigger string) error {
 	)
 
 	key, data, err := datastore.MarshalChunkBatch(records, b.leaderID)
+	if err == nil {
+		err = b.lease.check()
+	}
 	if err != nil {
 		b.mu.Lock()
 		b.flushing = false
@@ -372,7 +400,7 @@ func (b *chunkBuffer) Run(ctx context.Context) {
 	}
 }
 
-// transitionToDrainingForChunkBuffer moves the Primary into Draining when a
+// transitionToDraining moves the Primary into Draining when a
 // full chunk buffer cannot be flushed.
 func (b *chunkBuffer) transitionToDraining(cause error) {
 	if b.state.Primary() != nodestate.PrimaryActive {

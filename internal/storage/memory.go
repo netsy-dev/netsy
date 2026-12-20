@@ -52,22 +52,25 @@ func (m *MemoryStore) Put(_ context.Context, key string, data []byte) error {
 	return nil
 }
 
-func (m *MemoryStore) PutIfMatch(_ context.Context, key string, data []byte, etag string) error {
+func (m *MemoryStore) PutIfMatch(ctx context.Context, key string, data []byte, etag string) error {
+	_, err := m.PutIfMatchETag(ctx, key, data, etag)
+	return err
+}
+
+// PutIfMatchETag conditionally stores data and returns its content ETag.
+func (m *MemoryStore) PutIfMatchETag(_ context.Context, key string, data []byte, etag string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	existing, exists := m.objects[key]
 	if etag == "" && exists {
-		return ErrPrecondition
+		return "", ErrPrecondition
 	}
-	if etag != "" && !exists {
-		return ErrPrecondition
-	}
-	if etag != "" && exists && etag != contentETag(existing) {
-		return ErrPrecondition
+	if etag != "" && (!exists || etag != contentETag(existing)) {
+		return "", ErrPrecondition
 	}
 	m.objects[key] = data
-	return nil
+	return contentETag(data), nil
 }
 
 func (m *MemoryStore) GetStream(_ context.Context, key string) (io.ReadCloser, error) {
