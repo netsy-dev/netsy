@@ -34,7 +34,7 @@ jobs:
           cache-dependency-path: |
             go.sum
             tools/go.sum
-      - uses: jdx/mise-action@v5.6.0
+      - uses: jdx/mise-action@v5.6.1
         with:
           version: 2026.12.7
       - name: Install tools
