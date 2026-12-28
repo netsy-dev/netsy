@@ -8,7 +8,7 @@ workflows:
         - 'actions/setup-go@v7.1.0'
         - 'codecov/codecov-action@v7.1.1'
         - 'github/gh-actions-lock@verify/v0.5.1'
-        - 'jdx/mise-action@v5.6.0'
+        - 'jdx/mise-action@v5.6.2'
     '.github/workflows/release.yaml':
         - 'actions/attest-build-provenance@v4.2.2'
         - 'actions/checkout@v7.0.1'
@@ -16,7 +16,7 @@ workflows:
         - 'goreleaser/goreleaser-action@v7.3.0'
         - 'sigstore/cosign-installer@v4.1.4'
     '.github/workflows/website.yaml':
-        - 'actions/create-github-app-token@v3.4.0'
+        - 'actions/create-github-app-token@v3.5.0'
         - 'actions/github-script@v9.0.0'
 dependencies:
     'actions/attest-build-provenance@v4.2.2':
@@ -36,9 +36,9 @@ dependencies:
         commit: 'sha1-3d3c42e5aac5ba805825da76410c181273ba90b1'
         owner_id: 44036562
         repo_id: 197814629
-    'actions/create-github-app-token@v3.4.0':
-        ref: 'v3.4.0'
-        commit: 'sha1-f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc'
+    'actions/create-github-app-token@v3.5.0':
+        ref: 'v3.5.0'
+        commit: 'sha1-acaece7d8da19e4b5d04e168913c70a76932682e'
         owner_id: 44036562
         repo_id: 642580244
     'actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd':
@@ -78,9 +78,9 @@ dependencies:
         commit: 'sha1-a4f02ab5355a589de60d917a659ce617ed19b3de'
         owner_id: 24697112
         repo_id: 209873006
-    'jdx/mise-action@v5.6.0':
-        ref: 'v5.6.0'
-        commit: 'sha1-138657d3802327733c2c415677eb495ff96a46ca'
+    'jdx/mise-action@v5.6.2':
+        ref: 'v5.6.2'
+        commit: 'sha1-409a78585f16b1cb5a75497118d8054c35839b01'
         owner_id: 216188
         repo_id: 738284564
     'sigstore/cosign-installer@v4.1.4':
