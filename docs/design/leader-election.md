@@ -24,7 +24,7 @@ Imagine a Cluster of three Nodes using majority quorum. Primary A confirms a wri
 
 ## How Nodes claim the lease
 
-Netsy uses [s3lect](https://s3lect.dev) to elect one Primary. Nodes share a single lockfile in object storage, `leader/primary.json`. While `Starting`, the Primary checks for missing writes. Only an `Active` Primary can accept writes or change Cluster membership.
+Netsy uses [s3lect](https://s3lect.dev) to elect one Primary. By default, Nodes share a single lockfile in object storage, `leader/primary.json`. They can also [store the lease in DynamoDB or Firestore](../deployment/config.md#election-backends). While `Starting`, the Primary checks for missing writes. Only an `Active` Primary can accept writes or change Cluster membership.
 
 The Primary renews its lease every 5 seconds using the last version it wrote. If the backend rejects that version, the Primary steps down immediately. For other errors, it can retry until 15 seconds after its last successful renewal began. Uploads already in progress can still finish after the lease expires.
 

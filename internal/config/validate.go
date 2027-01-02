@@ -43,6 +43,23 @@ func (c *Config) Validate() error {
 		return err
 	}
 
+	switch c.Election.Backend {
+	case "", ElectionObjectStorage:
+	case ElectionAWSDynamoDB:
+		if strings.TrimSpace(c.Election.AWSDynamoDB.Table) == "" {
+			return fmt.Errorf("election.aws_dynamodb.table is required and must be dedicated to this cluster")
+		}
+	case ElectionGoogleFirestore:
+		if strings.TrimSpace(c.Election.GoogleFirestore.Project) == "" {
+			return fmt.Errorf("election.google_firestore.project is required")
+		}
+		if strings.TrimSpace(c.Election.GoogleFirestore.Collection) == "" {
+			return fmt.Errorf("election.google_firestore.collection is required and must be dedicated to this cluster")
+		}
+	default:
+		return fmt.Errorf("election.backend must be %q, %q or %q, got %q", ElectionObjectStorage, ElectionAWSDynamoDB, ElectionGoogleFirestore, c.Election.Backend)
+	}
+
 	// storage.bucket_name
 	if c.Storage.BucketName == "" {
 		return fmt.Errorf("storage.bucket_name is required")

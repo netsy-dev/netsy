@@ -13,6 +13,8 @@ require (
 	github.com/klauspost/compress v1.20.5
 	github.com/mattn/go-sqlite3 v1.14.53
 	github.com/podplane/adapters v0.3.0
+	github.com/podplane/adapters/coordination/awsdynamodb v0.3.0
+	github.com/podplane/adapters/coordination/googlefirestore v0.3.0
 	github.com/podplane/adapters/storage/awss3 v0.3.0
 	github.com/podplane/adapters/storage/googlecloudstorage v0.3.0
 	github.com/podplane/s3lect/v3 v3.0.0
@@ -34,7 +36,9 @@ require (
 	cloud.google.com/go/auth v0.24.7 // indirect
 	cloud.google.com/go/auth/oauth2adapt v0.3.1 // indirect
 	cloud.google.com/go/compute/metadata v0.10.0 // indirect
+	cloud.google.com/go/firestore v1.29.2 // indirect
 	cloud.google.com/go/iam v1.15.1 // indirect
+	cloud.google.com/go/longrunning v1.5.0 // indirect
 	cloud.google.com/go/monitoring v1.32.1 // indirect
 	cloud.google.com/go/storage v1.71.1 // indirect
 	github.com/GoogleCloudPlatform/opentelemetry-operations-go/exporter/metric v0.63.0 // indirect
@@ -44,8 +48,10 @@ require (
 	github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.17 // indirect
 	github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.17 // indirect
 	github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.17 // indirect
+	github.com/aws/aws-sdk-go-v2/service/dynamodb v1.76.0 // indirect
 	github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.29 // indirect
 	github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.11.18 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/endpoint-discovery v1.13.17 // indirect
 	github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.17 // indirect
 	github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.20.17 // indirect
 	github.com/aws/aws-sdk-go-v2/service/signin v1.16.0 // indirect

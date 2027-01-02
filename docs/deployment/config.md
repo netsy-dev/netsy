@@ -103,6 +103,11 @@ netsy --config /etc/netsy/config.jsonc
     // "kms_key_id": ""     // only needed when using customer-managed encryption
   },
 
+  // Data store used for leader election (optional)
+  "election": {
+    "backend": "object-storage" // or "aws-dynamodb" or "google-firestore"
+  },
+
   // Node health and membership (optional, defaults shown)
   "membership": {
     "heartbeat_interval": "1s",       // how often each Replica sends a Heartbeat to the Primary
@@ -163,6 +168,7 @@ GCS example:
 | `storage.class` | `STANDARD` | Provider-specific storage class |
 | `storage.encryption` | `provider-managed` | Encryption mode: `provider-managed` or `customer-managed` |
 | `storage.kms_key_id` | — | KMS key identifier/resource when using `customer-managed` encryption |
+| `election.backend` | `object-storage` | [Data store used for leader election](#election-backends) |
 | `membership.heartbeat_interval` | `1s` | How often a Replica reports its health to the Primary. Maximum: `5s`. |
 | `membership.degradation_count` | `2` | Consecutive missed Heartbeats before the Primary marks a Replica `Degraded` and excludes it from write quorum. |
 | `membership.deregistration_timeout` | `3m` | How long a Node must stay Degraded before removal. Recovery resets the timer. |
@@ -179,6 +185,20 @@ GCS example:
 | `compaction_interval` | — | Compaction scheduling interval |
 
 If a Replica misses a Receipt deadline, the Primary can exclude it from write quorum immediately, even if its Heartbeats are current. This alone doesn't start the deregistration timer.
+
+### Election Backends
+
+Omit `election` to keep the Primary lease in the Cluster's bucket (`leader/primary.json`). You can also store the lease in DynamoDB or Firestore. Everything else stays in the bucket.
+
+**Every Node in a Cluster must use the same lease.** Switching backends during a rolling update or using a fallback can leave you with two Primaries.
+
+| `election.backend` | Required settings | Optional settings |
+|---|---|---|
+| `object-storage` (default) | None beyond `storage` | None |
+| [`aws-dynamodb`](aws.md#leader-election-with-dynamodb) | `aws_dynamodb.table` | `aws_dynamodb.region`, `aws_dynamodb.profile`, `aws_dynamodb.endpoint` |
+| [`google-firestore`](gcp.md#leader-election-with-firestore) | `google_firestore.project`, `google_firestore.collection` | `google_firestore.database` |
+
+Put these settings under `election`. Give each Cluster its own table or collection. `storage.key_prefix` applies only to the bucket.
 
 ### Object Storage Connectivity (env vars)
 

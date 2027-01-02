@@ -7,9 +7,41 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
+
+// TestLoadClusterConfigElection checks the default backend and required provider settings.
+func TestLoadClusterConfigElection(t *testing.T) {
+	for _, tc := range []struct{ election, backend, wantErr string }{
+		{`{}`, "object-storage", ""},
+		{`{"backend":"aws-dynamodb","aws_dynamodb":{"table":"cluster-a"}}`, "aws-dynamodb", ""},
+		{`{"backend":"google-firestore","google_firestore":{"project":"project-a","collection":"cluster-a"}}`, "google-firestore", ""},
+		{`{"backend":"unknown"}`, "unknown", "election.backend"},
+		{`{"backend":"aws-dynamodb"}`, "aws-dynamodb", "election.aws_dynamodb.table"},
+		{`{"backend":"google-firestore"}`, "google-firestore", "election.google_firestore.project"},
+		{`{"backend":"google-firestore","google_firestore":{"project":"project-a"}}`, "google-firestore", "election.google_firestore.collection"},
+	} {
+		path := filepath.Join(t.TempDir(), "config.jsonc")
+		data := `{"cluster_id":"cluster-a","storage":{"bucket_name":"data"},"replication":{"quorum":0},"election":` + tc.election + `}`
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cc, err := LoadClusterConfig(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cc.Election.Backend != tc.backend {
+			t.Fatalf("%s: backend = %q, want %q", tc.election, cc.Election.Backend, tc.backend)
+		}
+		cfg := Config{ClusterConfig: cc, NodeConfig: NodeConfig{NodeID: "node-a"}}
+		err = cfg.Validate()
+		if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+			t.Fatalf("%s: Validate() = %v, want error containing %q", tc.election, err, tc.wantErr)
+		}
+	}
+}
 
 // TestLoadClusterConfigMembership checks membership defaults and overrides.
 func TestLoadClusterConfigMembership(t *testing.T) {

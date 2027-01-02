@@ -54,3 +54,20 @@ The Netsy service account should have permission to:
 - Use the configured Cloud KMS key when `customer-managed` encryption is enabled
 
 Typical roles are a combination of bucket-scoped storage permissions plus `roles/cloudkms.cryptoKeyEncrypterDecrypter` for the KMS key.
+
+## Leader Election with Firestore
+
+By default, Netsy keeps the Primary lease in its object storage bucket. To [use Firestore instead](config.md#election-backends), use a Native mode database with a separate collection for each Cluster. Grant each Node read and write access to documents in its collection using [Application Default Credentials](#authentication).
+
+Add this to the Cluster config:
+
+```json
+{
+  "election": {
+    "backend": "google-firestore",
+    "google_firestore": { "project": "my-project", "collection": "my-cluster" }
+  }
+}
+```
+
+Set `database` only if you use a database other than `(default)`. Netsy looks up documents by ID, so you can exempt the collection's fields from indexing.

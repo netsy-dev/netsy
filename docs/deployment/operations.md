@@ -10,7 +10,7 @@ description: "Running a Netsy cluster with its guarantees and assumptions"
 
 **Safe to change with a full Cluster restart:** `membership.*`, `replication.*`, `snapshot.*`, `compaction_interval`, `storage.class`, `storage.encryption` and `storage.kms_key_id`.
 
-**Not safe to change in place:** `cluster_id`, `storage.provider`, `storage.bucket_name`, `storage.key_prefix` or the storage endpoint. If Nodes use different leases, they can elect two Primaries.
+**Not safe to change in place:** `cluster_id`, `storage.provider`, `storage.bucket_name`, `storage.key_prefix`, the storage endpoint or the [election backend](config.md#election-backends) and its location. If Nodes use different leases, they can elect two Primaries.
 
 ### Restart the Cluster
 
@@ -71,10 +71,10 @@ Add `?verbose` to `/livez` or `/readyz` to list each check, or `?exclude=<check>
 
 ## Never Delete the Primary Lockfile While Running
 
-Netsy stores the Primary lease at `leader/primary.json` in the bucket (under `key_prefix`, if set).
+Netsy stores the Primary lease at `leader/primary.json` in the bucket (under `key_prefix`, if set) or in the configured DynamoDB table or Firestore collection.
 
 Each new Primary gets a higher term from that record. Deleting it resets the term counter and could let another Node acquire the lock while the previous Primary still holds a valid lease.
 
 If you need to delete it, stop every Node first.
 
-At startup, Netsy uses a separate key, `leader/primary.json.check`, to verify that the bucket enforces conditional writes. This check leaves the Primary lease untouched.
+At startup, Netsy uses a separate key, `leader/primary.json.check`, to verify that the bucket and any separate election backend enforce conditional writes. This check leaves the Primary lease untouched.

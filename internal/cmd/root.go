@@ -255,11 +255,12 @@ func NewRootCmd() *cobra.Command {
 		}
 		defer storageCleanup()
 
-		electionStore, err := primary.OpenElectionStore(shutdown, storageClient)
+		electionStore, electionCleanup, err := primary.OpenElectionStore(shutdown, c.Election, storageClient)
 		if err != nil {
 			filteredLogger.Error("Failed to open election store", "error", err)
 			jitterWaitThenExit(filteredLogger)
 		}
+		defer electionCleanup()
 
 		// Instantiate database
 		db := localdb.New(fmt.Sprintf("%s/db.sqlite3", c.DataDir))

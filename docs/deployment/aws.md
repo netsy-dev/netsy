@@ -59,3 +59,20 @@ On AWS, EC2 instances must be able to use the STS Assume Role permission to assu
   ]
 }
 ```
+
+## Leader Election with DynamoDB
+
+By default, Netsy keeps the Primary lease in the bucket. To [use DynamoDB instead](config.md#election-backends), create a single-region table for each Cluster. Use a string partition key named `key` and no sort key. Don't use a global table.
+
+Grant each Node `dynamodb:GetItem`, `dynamodb:PutItem`, and `dynamodb:DeleteItem` on the table. Add this to the Cluster config:
+
+```json
+{
+  "election": {
+    "backend": "aws-dynamodb",
+    "aws_dynamodb": { "table": "my-cluster", "region": "us-west-2" }
+  }
+}
+```
+
+Only `table` is required. The AWS SDK supplies the region and credentials unless you set `region` or `profile`. Use `endpoint` for a custom DynamoDB endpoint. If only S3 uses a custom endpoint, set `AWS_ENDPOINT_URL_S3` instead of `AWS_ENDPOINT_URL`.

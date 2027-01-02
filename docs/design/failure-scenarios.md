@@ -78,7 +78,7 @@ A Node's VM is terminated with ephemeral storage - all local data (SQLite) is pe
 
 ## Scenario 5: Primary Partitioned from Replicas (But Has Object Storage Access)
 
-The Primary loses connectivity to all Replicas, but can still reach object storage.
+The Primary loses connectivity to all Replicas, but can still reach object storage and the election backend.
 
 As long as the Primary renews its lease, no other Node can replace it. Clients that can reach the Primary can still write.
 

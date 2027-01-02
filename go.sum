@@ -8,6 +8,8 @@ cloud.google.com/go/auth/oauth2adapt v0.3.1 h1:BKLDdbWS7pafd820dsyFDF6fPEzIGqr7n
 cloud.google.com/go/auth/oauth2adapt v0.3.1/go.mod h1:B1nM4FJDxoDqAt3PXFG4IflUoQ5kvWAOOM3R+5wAszg=
 cloud.google.com/go/compute/metadata v0.10.0 h1:pyKMUQSwchgkIBBJGdILqQbs/BNJXqwSA7Ej6LAvvtY=
 cloud.google.com/go/compute/metadata v0.10.0/go.mod h1:rGFHRrIif570kSibjFTMbt6/4/tzgJWFGI/HVol4GIk=
+cloud.google.com/go/firestore v1.29.2 h1:sZ837QNitckne/qSWymsrO75kgtbbR2lcMINLv8nZgs=
+cloud.google.com/go/firestore v1.29.2/go.mod h1:yV4tCwON9BOoG0Mcp8k+N2wgIQQkbdvG7kd5qvggfY0=
 cloud.google.com/go/iam v1.15.1 h1:i6EXLKyIi0Sh72p+5+Fz0PfnzB63bkneVpaBCGrjlWs=
 cloud.google.com/go/iam v1.15.1/go.mod h1:nDJ/rfCzLKyBUY1AeiSQwOAJg/AN7zZ2QmNzRTcK2jM=
 cloud.google.com/go/logging v1.21.1 h1:fvlcl/l7d4b0f3T5Y7u37GeDEPeDEKXN/y/Xs+KluUE=
@@ -44,10 +46,14 @@ github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.17 h1:k3CyGjg2nU8W4FXnQQ
 github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.17/go.mod h1:5/pXqQLXmQVMbTa5ORMlyD0UtFn9K7WMwQ6kKoE0SkM=
 github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.17 h1:inXfHgQeGiUnH15jXcMB5LSHM3FZpIfcm6LiUMYdjQk=
 github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.17/go.mod h1:JzZN0aie11KugBovlwgPnYGwifevSUdHy8gsCWgoEmU=
+github.com/aws/aws-sdk-go-v2/service/dynamodb v1.76.0 h1:xZZKX8zkdOhvUTJbJZygO+/HVIX8Wi2SwVvehTASPZo=
+github.com/aws/aws-sdk-go-v2/service/dynamodb v1.76.0/go.mod h1:4OrI1gWXkKW43iRHCK/iXIu4IppN9NqfWI4mCvUKGN8=
 github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.29 h1:1FLpyiKvWlXXHT7nf0nTIClHeoomoeo0QZU+9fUL6Fw=
 github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.29/go.mod h1:vQfHGK4MWl8Z8dd7x9teEGMBTYG0QvSszARQyCkZKyE=
 github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.11.18 h1:rj9Os5usH1WB1616qtNL6U7+zmR+cGta7u53DXwcdUI=
 github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.11.18/go.mod h1:G6VTdaVdGlvIvaThb1K6FRS5CVJsLwl6IW5rwn6x12I=
+github.com/aws/aws-sdk-go-v2/service/internal/endpoint-discovery v1.13.17 h1:uFeiVhLwBamXfz3tYYVC4of2TVARskJHNWe8vh90ugY=
+github.com/aws/aws-sdk-go-v2/service/internal/endpoint-discovery v1.13.17/go.mod h1:h7Izd0sV17zxfRSPcupEezbhb7aiOnN7iNOHep/Q4xs=
 github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.17 h1:XZfRtvaYE+ZPpVzr4JPmmyREWXhSADq8OoPO4gj+Yi8=
 github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.17/go.mod h1:zzPqABjahohBaTPWgnHMKEZkvSHJlNgoAbLPtOrxZhM=
 github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.20.17 h1:Zs0Gv0644yw0LGO/1rWB5MyV+GzFnrYH/efYtdJVgyc=
@@ -152,6 +158,10 @@ github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2 h1:Jamvg5psRI
 github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
 github.com/podplane/adapters v0.3.0 h1:o5n+0eyz2j/+Z1Yrhbxks/btGE03LMPP7s0bu3XW9iE=
 github.com/podplane/adapters v0.3.0/go.mod h1:pci5Jfq2JiIu/tKY3tg6FqkPzwFo/MUWJgRpQcrD54U=
+github.com/podplane/adapters/coordination/awsdynamodb v0.3.0 h1:YJvKnD67YxLHujxymBDmy8IM8os1eJldI6ropG7OnIU=
+github.com/podplane/adapters/coordination/awsdynamodb v0.3.0/go.mod h1:pao6CVmUgoVQHT5vHFK0NobL6xPPxRGV0/Q72ko2fD0=
+github.com/podplane/adapters/coordination/googlefirestore v0.3.0 h1:r9CjGRkje6f/ehV3rP5VK6flYQK4w/zDI04WrBq1+WI=
+github.com/podplane/adapters/coordination/googlefirestore v0.3.0/go.mod h1:WWxCBSM02TyWFHuE1IcUrqb2oJgGBHeFrfXgEM1lb5Q=
 github.com/podplane/adapters/storage/awss3 v0.3.0 h1:4rMuPc/yc/JXtQGjp27SOyNbAR5WkcYioQu9pXUpx+Y=
 github.com/podplane/adapters/storage/awss3 v0.3.0/go.mod h1:iMvGfUboDMgnxU46JfwhDU66CaurXIPt4m3yZZJzlUI=
 github.com/podplane/adapters/storage/googlecloudstorage v0.3.0 h1:8Dx9LpIDfirkJsU4MUWkUvm8bbW8/BdJF5zOKyWsYDY=

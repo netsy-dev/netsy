@@ -15,6 +15,10 @@
     "class": "STANDARD",
     "encryption": "provider-managed",
   },
+  // All Nodes must use the same election backend and location.
+  "election": {
+    "backend": "object-storage" // or "aws-dynamodb" or "google-firestore"
+  },
   // Node health and membership (optional, defaults shown)
   "membership": {
     // How often each Replica sends a Heartbeat to the Primary

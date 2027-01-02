@@ -10,6 +10,8 @@ import (
 	"os"
 	"time"
 
+	"github.com/podplane/adapters/coordination/awsdynamodb"
+	"github.com/podplane/adapters/coordination/googlefirestore"
 	"github.com/tailscale/hujson"
 )
 
@@ -17,10 +19,25 @@ import (
 type ClusterConfig struct {
 	ClusterID          string            `json:"cluster_id"`
 	Storage            StorageConfig     `json:"storage"`
+	Election           ElectionConfig    `json:"election"`
 	Membership         MembershipConfig  `json:"membership"`
 	Replication        ReplicationConfig `json:"replication"`
 	Snapshot           SnapshotConfig    `json:"snapshot"`
 	CompactionInterval Duration          `json:"compaction_interval"`
+}
+
+const (
+	ElectionObjectStorage   = "object-storage"
+	ElectionAWSDynamoDB     = "aws-dynamodb"
+	ElectionGoogleFirestore = "google-firestore"
+)
+
+// ElectionConfig selects the data store used for leader election. Each Cluster
+// needs its own bucket prefix, table or collection because the lease key is fixed.
+type ElectionConfig struct {
+	Backend         string                 `json:"backend"`
+	AWSDynamoDB     awsdynamodb.Config     `json:"aws_dynamodb"`
+	GoogleFirestore googlefirestore.Config `json:"google_firestore"`
 }
 
 type StorageConfig struct {
@@ -95,6 +112,9 @@ func LoadClusterConfig(path string) (ClusterConfig, error) {
 	}
 
 	// Apply defaults
+	if cc.Election.Backend == "" {
+		cc.Election.Backend = ElectionObjectStorage
+	}
 	if cc.Storage.Provider == "" {
 		cc.Storage.Provider = "s3"
 	}
