@@ -56,6 +56,8 @@ jobs:
         run: make chart
       - name: Test
         run: make test
+      - name: Run end-to-end tests with SeaweedFS
+        run: make e2e
       - uses: codecov/codecov-action@v7.1.1
         with:
           files: coverage.out
