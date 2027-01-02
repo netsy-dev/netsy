@@ -100,10 +100,11 @@ func (s *Server) resetFollowStreams() {
 }
 
 // Follow implements the Primary.Follow bidirectional streaming RPC.
-// Each Replica opens a Follow stream to receive PrimaryMessages and
-// send ReplicaMessages (receipts with embedded heartbeats).
+// Each Replica sends its term and Revision in the stream headers. The Primary
+// sends any missed Records, then Initial, followed by live updates.
+// The Replica sends a Receipt with an embedded Heartbeat for each live Record.
 func (s *Server) Follow(stream proto.Primary_FollowServer) error {
-	if err := s.requirePrimary(); err != nil {
+	if err := s.requireActivePrimary(); err != nil {
 		return err
 	}
 
@@ -112,49 +113,53 @@ func (s *Server) Follow(stream proto.Primary_FollowServer) error {
 		return status.Errorf(codes.Unauthenticated, "failed to identify peer: %v", err)
 	}
 
-	logger := s.logger.With("replica", nodeID)
-	logger.Info("follow stream opened")
-	resume := metadata.ValueFromIncomingContext(stream.Context(), "netsy-resume-after")
-	var replicaCommitted int64
-	if len(resume) != 0 {
-		replicaCommitted, err = strconv.ParseInt(resume[0], 10, 64)
-		if len(resume) != 1 || err != nil || replicaCommitted < 0 {
-			return status.Error(codes.InvalidArgument, "invalid netsy-resume-after")
-		}
-		if err := stream.SetHeader(metadata.Pairs("netsy-resume-after", resume[0])); err != nil {
-			return err
-		}
+	terms := metadata.ValueFromIncomingContext(stream.Context(), "netsy-primary-term")
+	revisions := metadata.ValueFromIncomingContext(stream.Context(), "netsy-resume-after")
+	if len(terms) != 1 || len(revisions) != 1 {
+		return status.Error(codes.InvalidArgument, "expected a Primary term and resume revision")
+	}
+	term, err := strconv.ParseUint(terms[0], 10, 64)
+	if err != nil {
+		return status.Error(codes.InvalidArgument, "invalid Primary term")
+	}
+	replicaCommitted, err := strconv.ParseInt(revisions[0], 10, 64)
+	if err != nil || replicaCommitted < 0 {
+		return status.Error(codes.InvalidArgument, "invalid resume revision")
 	}
 
-	// Register the replica in the health tracker and the follow streams.
+	// Pin the SQLite snapshot and queue live writes under the same lock.
 	select {
 	case s.leaderTxnGate <- struct{}{}:
 	case <-stream.Context().Done():
 		return stream.Context().Err()
 	}
+	if err := s.checkFollowTerm(term); err != nil {
+		<-s.leaderTxnGate
+		return err
+	}
+	if !s.registered(nodeID) {
+		<-s.leaderTxnGate
+		return status.Error(codes.NotFound, "node must register before Follow")
+	}
 	committed := s.state.Committed()
-	var replay *localdb.ReplayRows
-	if len(resume) != 0 {
-		if err := s.requireActivePrimary(); err != nil {
-			<-s.leaderTxnGate
-			return err
-		}
-		if replicaCommitted > committed {
-			<-s.leaderTxnGate
-			return status.Error(codes.FailedPrecondition, "primary is behind replica's committed revision")
-		}
-		// Release the SQL snapshot even if the sender is still blocked in Send.
-		replayCtx, cancel := context.WithCancel(stream.Context())
-		defer cancel()
-		replay, err = s.db.FindRecordsByRevisionRange(replayCtx, replicaCommitted, committed)
-		if err != nil {
-			<-s.leaderTxnGate
-			return err
-		}
+	if replicaCommitted > committed {
+		<-s.leaderTxnGate
+		return status.Error(codes.FailedPrecondition, "primary is behind replica's committed revision")
+	}
+	// Release the SQL snapshot even if the sender is still blocked in Send.
+	catchUpCtx, cancel := context.WithCancel(stream.Context())
+	defer cancel()
+	rows, err := s.db.FindRecordsByRevisionRange(catchUpCtx, replicaCommitted, committed)
+	if err != nil {
+		<-s.leaderTxnGate
+		return err
 	}
 	session := s.addFollowStream(nodeID)
+	termDone := s.writeLease.term.Load().ctx.Done()
 	compaction := s.state.Compaction()
 	<-s.leaderTxnGate
+	logger := s.logger.With("replica", nodeID)
+	logger.Info("follow stream opened")
 	if s.metrics != nil {
 		s.metrics.ReplicationStreams.Inc()
 	}
@@ -167,18 +172,20 @@ func (s *Server) Follow(stream proto.Primary_FollowServer) error {
 		logger.Info("follow stream closed")
 	}()
 
-	// A single sender orders replay, Initial, and queued live messages. Returning
+	// One sender orders missed Records, Initial, and queued live updates. Returning
 	// from the RPC cancels a blocked transport Send or Recv after eviction.
 	done := make(chan error, 2)
 	go func() {
-		if err := sendFollowInitial(stream, replay, replicaCommitted, committed, compaction); err != nil {
+		if err := s.sendCatchUp(stream, term, rows, replicaCommitted, committed, compaction); err != nil {
 			done <- err
 			return
 		}
-		go func() { done <- s.followRecvLoop(stream, session, logger) }()
-		done <- s.followSendLoop(stream, session, logger)
+		go func() { done <- s.followRecvLoop(stream, session, term) }()
+		done <- s.followSendLoop(stream, session, term, logger)
 	}()
 	select {
+	case <-termDone:
+		return status.Error(codes.FailedPrecondition, "primary term ended")
 	case <-session.done:
 		return nil
 	case err := <-done:
@@ -186,21 +193,32 @@ func (s *Server) Follow(stream proto.Primary_FollowServer) error {
 	}
 }
 
-// sendFollowInitial sends the pinned replay prefix and its cutover marker.
-func sendFollowInitial(stream proto.Primary_FollowServer, replay *localdb.ReplayRows, replicaCommitted, committed, compaction int64) error {
-	if replay != nil {
-		defer func() { _ = replay.Close() }()
-		for rev := replicaCommitted; rev < committed; rev++ {
-			record, err := replay.Next()
-			if err != nil {
-				return err
-			}
-			if err := stream.Send(&proto.PrimaryMessage{Payload: &proto.PrimaryMessage_Record{Record: record}}); err != nil {
-				return err
-			}
+// checkFollowTerm rejects messages from an earlier term, even if the same
+// Node became Primary again.
+func (s *Server) checkFollowTerm(term uint64) error {
+	cs := s.state.ClusterState()
+	if term == 0 || cs.PrimaryState != nodestate.PrimaryActive || cs.PrimaryTerm != term || s.CheckWriteLease() != nil {
+		return status.Error(codes.FailedPrecondition, "primary term is not ready or no longer current")
+	}
+	return nil
+}
+
+// sendCatchUp sends any missed Records, then Initial even if none were missed.
+func (s *Server) sendCatchUp(stream proto.Primary_FollowServer, term uint64, rows *localdb.CatchUpRows, replicaCommitted, committed, compaction int64) error {
+	defer func() { _ = rows.Close() }()
+	for rev := replicaCommitted; rev < committed; rev++ {
+		record, err := rows.Next()
+		if err != nil {
+			return err
+		}
+		if err := s.checkFollowTerm(term); err != nil {
+			return err
+		}
+		if err := stream.Send(&proto.PrimaryMessage{Payload: &proto.PrimaryMessage_Record{Record: record}}); err != nil {
+			return err
 		}
 	}
-	initial := &proto.PrimaryMessage{
+	caughtUp := &proto.PrimaryMessage{
 		Payload: &proto.PrimaryMessage_Initial{
 			Initial: &proto.Initial{
 				CommittedRevision:  committed,
@@ -208,13 +226,19 @@ func sendFollowInitial(stream proto.Primary_FollowServer, replay *localdb.Replay
 			},
 		},
 	}
-	return stream.Send(initial)
+	if err := s.checkFollowTerm(term); err != nil {
+		return err
+	}
+	return stream.Send(caughtUp)
 }
 
 // followSendLoop reads messages from the session channel and sends them
 // on the stream. It returns when the channel is closed or sending fails.
-func (s *Server) followSendLoop(stream proto.Primary_FollowServer, session *followSession, logger *slog.Logger) error {
+func (s *Server) followSendLoop(stream proto.Primary_FollowServer, session *followSession, term uint64, logger *slog.Logger) error {
 	for msg := range session.sendCh {
+		if err := s.checkFollowTerm(term); err != nil {
+			return err
+		}
 		if err := stream.Send(msg); err != nil {
 			logger.Warn("follow send failed", "error", err)
 			return err
@@ -225,10 +249,10 @@ func (s *Server) followSendLoop(stream proto.Primary_FollowServer, session *foll
 
 // followRecvLoop reads ReplicaMessages from the stream and processes
 // receipts. It returns when the stream ends or an error occurs.
-func (s *Server) followRecvLoop(stream proto.Primary_FollowServer, session *followSession, logger *slog.Logger) error {
+func (s *Server) followRecvLoop(stream proto.Primary_FollowServer, session *followSession, term uint64) error {
 	nodeID := session.nodeID
 	for {
-		msg, err := stream.Recv()
+		receipt, err := stream.Recv()
 		if err == io.EOF {
 			return nil
 		}
@@ -236,10 +260,12 @@ func (s *Server) followRecvLoop(stream proto.Primary_FollowServer, session *foll
 			return err
 		}
 
-		hb := msg.GetHeartbeat()
+		if receipt.GetRevision() <= 0 {
+			return status.Error(codes.InvalidArgument, "expected a Receipt with a positive revision")
+		}
+		hb := receipt.GetHeartbeat()
 		if hb == nil {
-			logger.Warn("receipt missing embedded heartbeat")
-			continue
+			return status.Error(codes.InvalidArgument, "receipt missing embedded heartbeat")
 		}
 		if hb.GetNodeId() != nodeID {
 			return status.Errorf(codes.InvalidArgument,
@@ -255,13 +281,18 @@ func (s *Server) followRecvLoop(stream proto.Primary_FollowServer, session *foll
 			s.followMu.RUnlock()
 			return nil
 		}
-		if msg.GetRevision() > 0 {
-			s.replicas.UpdateReceipt(nodeID, health, primary, hb.GetLatestRevision())
-			s.collectReceipt(nodeID, msg.GetRevision())
-		} else {
-			s.replicas.UpdateHeartbeat(nodeID, health, primary, hb.GetLatestRevision())
+		if err := s.checkFollowTerm(term); err != nil {
+			s.followMu.RUnlock()
+			return err
 		}
+		if !s.registered(nodeID) {
+			s.followMu.RUnlock()
+			return status.Error(codes.NotFound, "replica is no longer registered")
+		}
+		s.replicas.UpdateReceipt(nodeID, health, primary, hb.GetLatestRevision())
+		s.collectReceipt(nodeID, receipt.GetRevision())
 		s.followMu.RUnlock()
+		s.observeHeartbeat(hb)
 	}
 }
 

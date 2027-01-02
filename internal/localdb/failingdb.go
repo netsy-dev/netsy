@@ -81,7 +81,7 @@ func (f *FailingDB) FindRecordByRev(revision int64) (*proto.Record, error) {
 }
 
 // FindRecordsByRevisionRange delegates the range query to the underlying database.
-func (f *FailingDB) FindRecordsByRevisionRange(ctx context.Context, startExclusive, endInclusive int64) (*ReplayRows, error) {
+func (f *FailingDB) FindRecordsByRevisionRange(ctx context.Context, startExclusive, endInclusive int64) (*CatchUpRows, error) {
 	return f.inner.FindRecordsByRevisionRange(ctx, startExclusive, endInclusive)
 }
 

@@ -24,7 +24,7 @@ Naming and instrumentation rules:
 - Use base units in metric names e.g. durations use `_seconds`, sizes use `_bytes`.
 - Use counters for cumulative events, gauges for current state, histograms for latency/size distributions.
 - Keep labels bounded and low-cardinality. Avoid labels containing keys, revisions, object names, addresses, or error strings.
-- Role-specific metrics use `netsy_primary_`, `netsy_elector_`, or `netsy_replica_` prefixes and are exposed via a custom `prometheus.Collector` that only emits them while the Node is currently in that role.
+- Role-specific metrics use `netsy_primary_` or `netsy_replica_` prefixes and are exposed via a custom `prometheus.Collector` that only emits them while the Node is currently in that role.
 - When a Node leaves a role, role-specific metrics disappear from scrape output. They are not set to `0`.
 - Do not rely on gauges for short-lived workflows that may complete between scrapes. Prefer counters, histograms, and structured logs for loading stages, preflight work, elections, and flushes.
 - Standard gRPC server interceptor metrics (e.g. `grpc_server_handled_total`, `grpc_server_handling_seconds_bucket`) should be registered via [go-grpc-middleware](https://github.com/grpc-ecosystem/go-grpc-middleware) or equivalent for per-RPC observability across both Client and Peer gRPC servers. These complement the Netsy-specific metrics and are not documented individually here.
@@ -36,7 +36,6 @@ Each state metric is a gauge vector with a `state` label. Exactly one label valu
 | Metric | Type | Labels | Description |
 |---|---|---|---|
 | `netsy_state_health` | Gauge | `state` | Current Health State. Values: `loading`, `healthy`, `degraded`. |
-| `netsy_state_elector` | Gauge | `state` | Current Elector State. Values: `follower`, `leader`. |
 | `netsy_state_primary` | Gauge | `state` | Current Primary State. Values: `replica`, `starting`, `active`, `draining`. |
 | `netsy_process_start_time_seconds` | Gauge | | Unix timestamp when this Netsy process started. |
 | `netsy_info` | Gauge | `version`, `cluster_id`, `node_id`, `quorum_config` | Build and configuration info. Always `1`. Useful for join-enriching dashboards and filtering by cluster or quorum mode. |
@@ -98,19 +97,19 @@ These metrics describe the Primary's view of Replica health and quorum eligibili
 | `netsy_replica_receipt_age_seconds` | Gauge | | Seconds since this Node last successfully sent a Receipt to the Primary, computed at collect-time. |
 | `netsy_primary_replication_streams` | Gauge | | Number of currently connected replication streams. |
 
-### Elector Cluster View and Elections
+### Primary Cluster View and Elections
 
-These metrics describe the Elector's view of registered and healthy Nodes, and the results of Primary election attempts.
+These metrics show how many Nodes are registered, how many the Primary considers `Healthy`, and how elections turn out.
 
 | Metric | Type | Labels | Description |
 |---|---|---|---|
-| `netsy_elector_registered_nodes` | Gauge | | Number of currently registered Nodes in the Elector's in-memory map. |
-| `netsy_elector_healthy_nodes` | Gauge | | Number of Nodes currently in `Healthy` Health State according to the Elector. |
-| `netsy_elector_degraded_nodes` | Gauge | | Number of Nodes currently in `Degraded` Health State according to the Elector. |
-| `netsy_elector_primary_elections_total` | Counter | `result` | Primary elections run by this Node as the Elector. Values: `success`, `failure`. |
-| `netsy_elector_primary_election_failures_total` | Counter | `reason` | Failed Primary elections by failure reason. |
-| `netsy_elector_primary_election_duration_seconds` | Histogram | `result` | End-to-end Primary election duration. |
-| `netsy_elector_primary_election_contacts_total` | Counter | `result` | Node contact attempts made by the Elector during Primary elections. Values: `success`, `failure`. |
+| `netsy_primary_registered_nodes` | Gauge | | Number of currently registered Nodes in the Primary's in-memory map. |
+| `netsy_primary_healthy_nodes` | Gauge | | Number of Nodes currently in `Healthy` Health State according to the Primary. |
+| `netsy_primary_degraded_nodes` | Gauge | | Number of Nodes currently in `Degraded` Health State according to the Primary. |
+| `netsy_primary_elections_total` | Counter | `result` | Primary elections run by this Node as the Primary. Values: `success`, `failure`. |
+| `netsy_primary_election_failures_total` | Counter | `reason` | Failed Primary elections by failure reason. |
+| `netsy_primary_election_duration_seconds` | Histogram | `result` | End-to-end Primary election duration. |
+| `netsy_primary_election_contacts_total` | Counter | `result` | Node contact attempts made by the Primary during Primary elections. Values: `success`, `failure`. |
 
 ### Chunk Buffer
 
@@ -168,8 +167,8 @@ Every retry path has a corresponding counter so operators can see degradation be
 
 | Metric | Type | Labels | Description |
 |---|---|---|---|
-| `netsy_node_registration_duration_seconds` | Histogram | `result` | Duration of a Node's registration attempt with the Elector during loading. |
-| `netsy_elector_auto_deregistrations_total` | Counter | | Number of Nodes automatically deregistered by the Elector after exceeding `elector.deregistration_timeout`. |
+| `netsy_node_registration_duration_seconds` | Histogram | `result` | Duration of a Node's registration attempt with the Primary during loading. |
+| `netsy_primary_auto_deregistrations_total` | Counter | | Nodes the Primary removed after `membership.deregistration_timeout`. |
 
 ### Watches and Compaction
 
@@ -203,7 +202,7 @@ Logged whenever a Node changes state or enters or exits a major lifecycle phase.
 | Key | Description |
 |---|---|
 | `msg` | `state_transition`, `loading_stage_started`, `loading_stage_completed`, `loading_restarted`, `primary_preflight_stage_started`, `primary_preflight_stage_completed`, `drain_started`, `drain_completed` |
-| `state_type` | `health`, `elector`, or `primary` for `state_transition` |
+| `state_type` | `health` or `primary` for `state_transition` |
 | `previous` | Previous state value |
 | `new` | New state value |
 | `stage` | Current loading, preflight, or drain stage |
@@ -220,7 +219,7 @@ Logged when an election starts, advances, completes, or fails.
 | Key | Description |
 |---|---|
 | `msg` | `election_started`, `election_stage_completed`, `election_completed`, or `election_failed` |
-| `role` | `elector` or `primary` |
+| `role` | `primary` |
 | `stage` | Election stage name |
 | `elected_node_id` | The Node elected on completion |
 | `reason` | Failure reason on failure |
@@ -252,7 +251,7 @@ The `write_transaction` message is logged at debug level for every completed wri
 
 ### Registration Events
 
-Logged by the Elector when Node registration changes.
+Logged by the Primary when Node registration changes.
 
 | Key | Description |
 |---|---|
@@ -291,15 +290,15 @@ When diagnosing issues, the following metric relationships are useful:
 - __Retry pressure__: rising `netsy_retries_total` for `operation="object_storage_write"`, `operation="heartbeat_send"`, or `operation="receipt_send"` indicates degradation in progress. A sustained increase in object storage write retries may precede the Primary entering `Draining`.
 - __Loading stalls__: if `netsy_state_health{state="loading"}` remains `1`, inspect recent `loading_stage_started` and `loading_stage_completed` logs together with `netsy_loading_stage_duration_seconds` to see which startup step is slow or failing.
 - __Local DB rebuild churn__: increases in `netsy_local_db_rebuilds_total` indicate repeated local-database resets or rebuilds. Correlate with `local_db_rebuild_started` and `local_db_rebuild_completed` logs to see the trigger.
-- __Election stalls__: inspect `netsy_elector_primary_election_duration_seconds`, `netsy_elector_primary_election_failures_total`, `netsy_elector_primary_election_contacts_total`, and election logs to determine whether the cluster is blocked on prior-Primary contact, node contactability, or candidate validation.
+- __Election stalls__: inspect `netsy_primary_election_duration_seconds`, `netsy_primary_election_failures_total`, `netsy_primary_election_contacts_total`, and election logs for insufficient audit responses, unavailable Healthy candidates, or repeated handoffs.
 - __Compaction stalls__: rising `netsy_watch_min_revision` skew across Nodes (compare by Prometheus `instance` label), long `netsy_compaction_duration_seconds`, or repeated increments in `netsy_primary_compaction_confirmation_failures_total` indicate watch-admission, confirmation, or local compaction-work issues.
 - __Snapshot staleness__: a rising `netsy_primary_snapshot_age_seconds` or repeated `netsy_primary_snapshot_creations_total{result="error"}` increments indicate snapshots are not being created, which increases loading/recovery time for new Nodes.
 - __Snapshot cleanup backlog__: a sustained gap between `netsy_primary_snapshot_cleanup_queued_revision` and `netsy_primary_snapshot_cleanup_last_revision` means cleanup is behind. If `netsy_primary_snapshot_cleanup_ceiling_revision` is the value holding it back, cleanup is waiting for the Chunk Buffer to flush, which is expected for up to `replication.chunk_buffer.threshold_age`. Rising `netsy_primary_snapshot_cleanup_chunks_failed_total` or `netsy_primary_snapshot_cleanup_runs_total{result="partial"}` indicates delete failures; failed runs are retried after `snapshot.cleanup_retry_interval`.
-- __Registration issues__: rising `netsy_retries_total{operation="node_registration"}` or long `netsy_node_registration_duration_seconds` during loading indicate Service Discovery or Elector connectivity problems. Correlate with `node_registered` / `node_deregistered` logs.
+- __Registration issues__: rising `netsy_retries_total{operation="node_registration"}` or long `netsy_node_registration_duration_seconds` during loading indicate Service Discovery or Primary connectivity problems. Correlate with `node_registered` / `node_deregistered` logs.
 - __Client API health__: rising `netsy_client_requests_total{result="error"}` or elevated `netsy_client_request_duration_seconds` indicates client-facing degradation. Compare `netsy_replica_proxy_requests_total` error rates on Replicas to determine whether failures originate from the Replica's proxy path or the Primary itself.
 
 ### Alerting Notes
 
-- Alerts should be written with Prometheus staleness semantics in mind. Role-specific metrics disappear when a Node is no longer the Primary or Elector.
+- Alerts should be written with Prometheus staleness semantics in mind. Role-specific metrics disappear when a Node is no longer the Primary.
 - Prefer alerting on sustained conditions using `for:` rather than single scrape failures.
 - Prefer counters for rate-based alerts and gauges for current-role or current-health dashboards.

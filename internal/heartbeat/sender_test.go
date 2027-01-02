@@ -31,7 +31,7 @@ func TestBuildNodeState(t *testing.T) {
 
 	s := NewSender(
 		slog.Default(),
-		"test-node",
+		&proto.RegisterNodeRequest{NodeId: "test-node"},
 		state,
 		mgr,
 		db,
@@ -61,7 +61,7 @@ func newTestSender(nodeID string, state *nodestate.State) *Sender {
 	mgr := peerclient.NewManager(slog.Default(), nodeID, nil, state)
 	return NewSender(
 		slog.Default(),
-		nodeID,
+		&proto.RegisterNodeRequest{NodeId: nodeID},
 		state,
 		mgr,
 		&stubDB{revision: 5},
@@ -84,7 +84,7 @@ func TestPrimaryChangeResetsLastReceipt(t *testing.T) {
 	}
 
 	// Change the primary in cluster state.
-	state.SetClusterPrimary(nodestate.NodeInfo{NodeID: "new-primary"})
+	state.SetClusterState(nodestate.ClusterState{Primary: nodestate.NodeInfo{NodeID: "new-primary"}, PrimaryTerm: 1})
 
 	// The next sendToPrimaryIfNeeded call should detect the change
 	// and clear lastReceiptSent.
@@ -95,34 +95,18 @@ func TestPrimaryChangeResetsLastReceipt(t *testing.T) {
 	}
 }
 
-// TestSendToPrimarySkippedWhenElectorEqualsPrimary covers local forwarding.
-func TestSendToPrimarySkippedWhenElectorEqualsPrimary(t *testing.T) {
-	state := nodestate.New(slog.Default())
-	s := newTestSender("test-node", state)
-
-	// Set Elector == Primary.
-	state.SetClusterState(nodestate.ClusterState{
-		Elector: nodestate.NodeInfo{NodeID: "same-node"},
-		Primary: nodestate.NodeInfo{NodeID: "same-node"},
-	})
-
-	// sendToPrimaryIfNeeded should skip (sameNode == true).
-	// No panic or error expected — it just returns early.
-	s.sendToPrimaryIfNeeded(context.Background())
-}
-
 // TestSendToPrimarySkippedWhenThisNodeIsPrimary checks that nodes skip self-dials.
 func TestSendToPrimarySkippedWhenThisNodeIsPrimary(t *testing.T) {
 	state := nodestate.New(slog.Default())
 	s := newTestSender("this-node", state)
 
 	state.SetClusterState(nodestate.ClusterState{
-		Elector: nodestate.NodeInfo{NodeID: "elector-node"},
 		Primary: nodestate.NodeInfo{NodeID: "this-node"},
 	})
 
-	// sendToPrimaryIfNeeded should skip (isPrimary == true).
-	s.sendToPrimaryIfNeeded(context.Background())
+	if !s.sendToPrimaryIfNeeded(t.Context()) {
+		t.Fatal("should skip the local Primary")
+	}
 }
 
 // TestSendToPrimarySkippedWhenRecentReceipt checks that a receipt covers one cadence.
@@ -131,7 +115,6 @@ func TestSendToPrimarySkippedWhenRecentReceipt(t *testing.T) {
 	s := newTestSender("test-node", state)
 
 	state.SetClusterState(nodestate.ClusterState{
-		Elector: nodestate.NodeInfo{NodeID: "elector-node"},
 		Primary: nodestate.NodeInfo{NodeID: "primary-node"},
 	})
 
@@ -139,17 +122,13 @@ func TestSendToPrimarySkippedWhenRecentReceipt(t *testing.T) {
 	// to lastReceiptSent being within the replication interval.
 	s.MarkReceiptSent()
 
-	// Initialize lastPrimaryNodeID so the primary change detection
-	// doesn't clear lastReceiptSent.
-	s.lastPrimaryMu.Lock()
 	s.lastPrimaryNodeID = "primary-node"
-	s.lastPrimaryMu.Unlock()
-
-	s.sendToPrimaryIfNeeded(context.Background())
-
-	// lastReceiptSent should still be set (not cleared).
-	if s.lastReceiptSent.Load() == 0 {
-		t.Fatal("expected lastReceiptSent to remain set when recent receipt exists")
+	if !s.sendToPrimaryIfNeeded(t.Context()) {
+		t.Fatal("recent receipt should satisfy the heartbeat")
+	}
+	state.SetClusterState(nodestate.ClusterState{Primary: nodestate.NodeInfo{NodeID: "primary-node"}, PrimaryTerm: 2})
+	if s.sendToPrimaryIfNeeded(t.Context()) {
+		t.Fatal("old term's receipt should not cover the new term")
 	}
 }
 
@@ -169,35 +148,8 @@ func TestDegradeSelfTransitionsHealth(t *testing.T) {
 	}
 }
 
-// TestElectorLossKeepsPrimaryHealthy exercises failed local heartbeat RPCs
-// after a node holding both roles loses Elector leadership.
-func TestElectorLossKeepsPrimaryHealthy(t *testing.T) {
-	state := nodestate.New(slog.Default())
-	if err := state.SetHealth(nodestate.HealthHealthy); err != nil {
-		t.Fatal(err)
-	}
-	if err := state.SetPrimary(nodestate.PrimaryStarting); err != nil {
-		t.Fatal(err)
-	}
-	if err := state.SetPrimary(nodestate.PrimaryActive); err != nil {
-		t.Fatal(err)
-	}
-
-	s := newTestSender("test-node", state)
-
-	s.peers.SetLocalElectorServer(&proto.UnimplementedElectorServer{})
-	if err := s.peers.ConnectElector("test-node", ""); err != nil {
-		t.Fatal(err)
-	}
-	if s.sendToElector(t.Context()) || state.Health() != nodestate.HealthHealthy {
-		t.Fatal("expected failed heartbeat and a healthy Primary")
-	}
-}
-
-// TestRecoverIfCaughtUp verifies that a self-degraded Replica returns to
-// Healthy only when recovery is enabled, it is not the Primary, and either
-// it is caught up with a Primary it can reach, or there is no Primary and
-// it can reach the Elector.
+// TestRecoverIfCaughtUp checks when a Degraded Replica can return to Healthy
+// with a Starting or Active Primary.
 func TestRecoverIfCaughtUp(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -205,7 +157,7 @@ func TestRecoverIfCaughtUp(t *testing.T) {
 		caughtUp    bool
 		primary     bool
 		noPrimary   bool
-		electorDown bool
+		starting    bool
 		primaryDown bool
 		wantHealth  nodestate.HealthState
 	}{
@@ -214,8 +166,9 @@ func TestRecoverIfCaughtUp(t *testing.T) {
 		{name: "recovery not enabled during loading", enable: false, caughtUp: true, wantHealth: nodestate.HealthDegraded},
 		{name: "primary does not recover", enable: true, caughtUp: true, primary: true, wantHealth: nodestate.HealthDegraded},
 		{name: "primary heartbeat failed", enable: true, caughtUp: true, primaryDown: true, wantHealth: nodestate.HealthDegraded},
-		{name: "no primary and elector reachable", enable: true, noPrimary: true, primaryDown: true, wantHealth: nodestate.HealthHealthy},
-		{name: "no primary and elector unreachable", enable: true, noPrimary: true, electorDown: true, primaryDown: true, wantHealth: nodestate.HealthDegraded},
+		{name: "no primary", enable: true, noPrimary: true, wantHealth: nodestate.HealthDegraded},
+		{name: "starting primary does not require follow", enable: true, starting: true, wantHealth: nodestate.HealthHealthy},
+		{name: "starting primary unreachable", enable: true, starting: true, primaryDown: true, wantHealth: nodestate.HealthDegraded},
 		{name: "no primary during loading", enable: false, noPrimary: true, wantHealth: nodestate.HealthDegraded},
 	}
 
@@ -234,7 +187,11 @@ func TestRecoverIfCaughtUp(t *testing.T) {
 			if tt.noPrimary {
 				primaryID = ""
 			}
-			state.SetClusterState(nodestate.ClusterState{Primary: nodestate.NodeInfo{NodeID: primaryID}})
+			role := nodestate.PrimaryActive
+			if tt.starting {
+				role = nodestate.PrimaryStarting
+			}
+			state.SetClusterState(nodestate.ClusterState{PrimaryState: role, Primary: nodestate.NodeInfo{NodeID: primaryID}})
 			s := newTestSender("test-node", state)
 			if err := state.SetHealth(nodestate.HealthDegraded); err != nil {
 				t.Fatal(err)
@@ -243,7 +200,7 @@ func TestRecoverIfCaughtUp(t *testing.T) {
 				s.EnableRecovery(func() bool { return tt.caughtUp })
 			}
 
-			s.recoverIfCaughtUp(context.Background(), !tt.electorDown, !tt.primaryDown)
+			s.recoverIfCaughtUp(context.Background(), !tt.primaryDown)
 
 			if got := state.Health(); got != tt.wantHealth {
 				t.Fatalf("Health() = %s, want %s", got, tt.wantHealth)
@@ -252,23 +209,20 @@ func TestRecoverIfCaughtUp(t *testing.T) {
 	}
 }
 
-// TestSendHeartbeatsSkipsRecoveryWhenElectorUnreachable verifies that a
-// caught-up Replica stays Degraded when its Elector heartbeat cannot be
-// delivered, so a Replica partitioned from the Elector never recovers.
-func TestSendHeartbeatsSkipsRecoveryWhenElectorUnreachable(t *testing.T) {
+// TestSendHeartbeatsSkipsRecoveryWhenPrimaryUnreachable checks that a caught-up
+// Replica stays Degraded until it can reach the Primary.
+func TestSendHeartbeatsSkipsRecoveryWhenPrimaryUnreachable(t *testing.T) {
 	state := nodestate.New(slog.Default())
 	if err := state.SetHealth(nodestate.HealthHealthy); err != nil {
 		t.Fatal(err)
 	}
 	s := newTestSender("test-node", state)
-	s.degradeSelf("elector heartbeat failed after retry", nil)
+	s.degradeSelf("primary heartbeat failed after retry", nil)
 	s.EnableRecovery(func() bool { return true })
 
-	// The Elector is also the Primary, so the Primary heartbeat is covered
-	// and only the Elector being unreachable can block recovery.
 	state.SetClusterState(nodestate.ClusterState{
-		Elector: nodestate.NodeInfo{NodeID: "other-node"},
-		Primary: nodestate.NodeInfo{NodeID: "other-node"},
+		PrimaryState: nodestate.PrimaryActive,
+		Primary:      nodestate.NodeInfo{NodeID: "other-node"},
 	})
 
 	s.sendHeartbeats(context.Background())
@@ -296,17 +250,17 @@ func TestApplyFollowHealthDegradesLaggingReplica(t *testing.T) {
 			if err := state.SetHealth(nodestate.HealthHealthy); err != nil {
 				t.Fatal(err)
 			}
-			state.SetClusterState(nodestate.ClusterState{Primary: nodestate.NodeInfo{NodeID: tt.primary}})
+			state.SetClusterState(nodestate.ClusterState{PrimaryState: nodestate.PrimaryActive, Primary: nodestate.NodeInfo{NodeID: tt.primary}})
 			s := newTestSender("test-node", state)
 			s.EnableRecovery(func() bool { return false })
 
 			for range followLagCadences - 1 {
-				s.recoverIfCaughtUp(context.Background(), true, true)
+				s.recoverIfCaughtUp(context.Background(), true)
 			}
 			if got := state.Health(); got != nodestate.HealthHealthy {
 				t.Fatalf("Health() = %s before the grace period ended, want %s", got, nodestate.HealthHealthy)
 			}
-			s.recoverIfCaughtUp(context.Background(), true, true)
+			s.recoverIfCaughtUp(context.Background(), true)
 			if got := state.Health(); got != tt.wantHealth {
 				t.Fatalf("Health() = %s, want %s", got, tt.wantHealth)
 			}

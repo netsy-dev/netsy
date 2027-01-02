@@ -17,10 +17,10 @@ Unless otherwise noted below:
 
 ## Overview Of Differences
 
-- Netsy does not use Raft. It uses a Primary/Replica model with a separate Elector role.
+- Netsy does not use Raft. It uses a Primary/Replica model.
 - Multi-node topology is service-discovery-driven rather than consensus-log-driven.
 - Netsy only supports single-key mutations per `Txn` request.
-- Cluster membership for etcd compatibility APIs is exposed through the Elector using `members.json` and active `nodes/` registrations.
+- Cluster membership for etcd compatibility APIs is exposed through the Primary using `members.json` and active `nodes/` registrations.
 - Status information is local to the responding Node, even in a multi-node cluster.
 
 ## Supported RPCs
@@ -32,7 +32,7 @@ Unless otherwise noted below:
 | KV | `Txn` | This is the write path Netsy relies on. Replicas proxy writes to the Primary and quorum/object-storage commit rules apply. |
 | Watch | `Watch` | Watch event delivery is gated by `committed_revision`, and watch admission is constrained by compaction state. |
 | Lease | `LeaseGrant` | `LeaseGrant` returns a synthetic response but does not implement real lease storage or expiry semantics. It should not be treated as etcd-compatible lease behavior. |
-| Cluster | `MemberList` | Non-Elector Nodes proxy to the Elector, which answers from its in-memory Node map using stable etcd `member_id`s from `members.json`. |
+| Cluster | `MemberList` | Non-Primary Nodes proxy to the Primary, which answers from its in-memory Node map using stable etcd `member_id`s from `members.json`. |
 | Maintenance | `Alarm` | Netsy does not implement real alarm semantics (NOSPACE, CORRUPT). When the node's Health State is `Healthy`, an empty alarm list is returned. When the node is `Loading` or `Degraded`, a `CORRUPT` alarm is returned so that `etcdctl endpoint health` correctly reports the node as unhealthy. |
 | Maintenance | `Status` | `Status` is a local response: `leader` maps to the current Primary's stable etcd `member_id` from current Cluster State, `db_size`/`db_size_in_use` come from local SQLite, `errors` reflect local Health State, and Raft-only fields stay static. |
 
@@ -47,7 +47,7 @@ Unless otherwise noted below:
 | Lease | `LeaseKeepAlive` | Returns a generic not-implemented error; intended behavior is unsupported. |
 | Lease | `LeaseTimeToLive` | Returns `Unimplemented`. |
 | Lease | `LeaseLeases` | Returns `Unimplemented`. |
-| Cluster | `MemberAdd` | Netsy does not support explicit etcd membership-management RPCs. Cluster membership comes from Node registration plus Elector-managed `members.json`. |
+| Cluster | `MemberAdd` | Netsy does not support explicit etcd membership-management RPCs. Cluster membership comes from Node registration plus Primary-managed `members.json`. |
 | Cluster | `MemberRemove` | Same as above. |
 | Cluster | `MemberUpdate` | Same as above. |
 | Cluster | `MemberPromote` | Netsy has no learner role, so this remains unsupported. |
@@ -55,7 +55,7 @@ Unless otherwise noted below:
 | Maintenance | `Hash` | Returns `Unimplemented`. |
 | Maintenance | `HashKV` | Returns `Unimplemented`. |
 | Maintenance | `Snapshot` | Returns `Unimplemented`. Netsy has its own object-storage snapshot mechanism rather than exposing etcd's maintenance snapshot RPC. |
-| Maintenance | `MoveLeader` | Netsy has no Raft leader transfer RPC. Primary changes are handled through the Elector. |
+| Maintenance | `MoveLeader` | Netsy has no Raft leader transfer RPC. Nodes contend for a single s3lect lease. |
 | Maintenance | `Downgrade` | Returns `Unimplemented`. |
 | Auth | `AuthEnable` | Netsy uses mTLS and does not implement etcd's Auth service. |
 | Auth | `AuthDisable` | Same as above. |
@@ -83,12 +83,12 @@ Netsy only supports single-key mutations per `Txn` request. Each `Txn` produces 
 
 This is a deliberate simplification; Netsy assigns one revision per write operation and does not support the model used by etcd for multi-key transactions.
 
-### Writes Use Primary/Elector Semantics, Not Raft
+### Writes Use Primary/Replica Semantics, Not Raft
 
 Netsy does not expose Raft semantics to clients. Instead:
 
 - One Node is the `Primary` for writes.
-- A separate `Elector` role manages Primary election.
+- The Primary checks for missing writes before it becomes `Active`.
 - Majority quorum counts the Primary's own durable SQLite commit as one majority participant.
 
 See [Storage & Replication](storage-replication.md) and [Leader Election](leader-election.md).
@@ -97,9 +97,9 @@ See [Storage & Replication](storage-replication.md) and [Leader Election](leader
 
 Netsy's `MemberList` is an etcd-compatible view of current cluster topology.
 
-- It is backed by the Elector's service-discovery state.
-- Stable etcd `member_id` values are stored in `members.json` in object storage, managed by the Elector.
-- Active Node registrations live under `nodes/` in object storage, managed by Nodes.
+- It is backed by the Primary's service-discovery state.
+- Stable etcd `member_id` values are stored in `members.json` in object storage, managed by the Primary.
+- The Primary manages Node registrations under `nodes/` in object storage.
 - Netsy does not implement `MemberAdd`, `MemberRemove`, `MemberUpdate`, or `MemberPromote` currently.
 
 ### `Status` Is Local, With Raft Fields Intentionally Static

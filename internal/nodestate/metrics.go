@@ -14,7 +14,6 @@ import (
 type StateMetrics struct {
 	Info               *prometheus.GaugeVec
 	HealthState        *prometheus.GaugeVec
-	ElectorState       *prometheus.GaugeVec
 	PrimaryState       *prometheus.GaugeVec
 	ProcessStartTime   prometheus.Gauge
 	LatestRevision     prometheus.Gauge
@@ -34,11 +33,6 @@ func NewStateMetrics(version, clusterID, nodeID, quorumConfig string) *StateMetr
 		HealthState: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "netsy_state_health",
 			Help: "Current Health State. Exactly one label value is 1.",
-		}, []string{"state"}),
-
-		ElectorState: prometheus.NewGaugeVec(prometheus.GaugeOpts{
-			Name: "netsy_state_elector",
-			Help: "Current Elector State. Exactly one label value is 1.",
 		}, []string{"state"}),
 
 		PrimaryState: prometheus.NewGaugeVec(prometheus.GaugeOpts{
@@ -74,9 +68,8 @@ func NewStateMetrics(version, clusterID, nodeID, quorumConfig string) *StateMetr
 		"quorum_config": quorumConfig,
 	}).Set(1)
 
-	// Initialise state gauges to Loading / Follower / Replica.
+	// Initialise state gauges to Loading / Replica.
 	m.SetHealth("loading")
-	m.SetElector("follower")
 	m.SetPrimary("replica")
 
 	return m
@@ -87,7 +80,6 @@ func (m *StateMetrics) Collectors() []prometheus.Collector {
 	return []prometheus.Collector{
 		m.Info,
 		m.HealthState,
-		m.ElectorState,
 		m.PrimaryState,
 		m.ProcessStartTime,
 		m.LatestRevision,
@@ -103,17 +95,6 @@ func (m *StateMetrics) SetHealth(state string) {
 			m.HealthState.WithLabelValues(s).Set(1)
 		} else {
 			m.HealthState.WithLabelValues(s).Set(0)
-		}
-	}
-}
-
-// SetElector sets exactly one elector state label to 1 and all others to 0.
-func (m *StateMetrics) SetElector(state string) {
-	for _, s := range []string{"follower", "leader"} {
-		if s == state {
-			m.ElectorState.WithLabelValues(s).Set(1)
-		} else {
-			m.ElectorState.WithLabelValues(s).Set(0)
 		}
 	}
 }

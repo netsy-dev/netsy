@@ -102,7 +102,7 @@ func (ps *Server) LeaderTxn(ctx context.Context, r *pb.TxnRequest) (record *prot
 		ps.state.ClusterState().NodeCount,
 		healthyForQuorum,
 	)
-	if record.Revision == ps.syncRevision {
+	if ps.quorumBlocked || record.Revision == ps.syncRevision {
 		strategy = txnStrategy{}
 	}
 
@@ -152,11 +152,12 @@ func (ps *Server) LeaderTxn(ctx context.Context, r *pb.TxnRequest) (record *prot
 		_ = tx.Rollback()
 		return nil, nil, fmt.Errorf("error for %s: %w", record.Key, err)
 	} else {
-		// Record inserted successfully, commit via selected path.
+		// After admission the term, not client cancellation, governs durability.
+		termCtx := ps.writeLease.term.Load().ctx
 		if strategy.useQuorum {
-			err = ps.executeQuorumTxn(ctx, tx, inserted, strategy)
+			err = ps.executeQuorumTxn(termCtx, tx, inserted, strategy)
 		} else {
-			err = ps.executeObjectStorageTxn(ctx, tx, inserted)
+			err = ps.executeObjectStorageTxn(termCtx, tx, inserted)
 		}
 		if err != nil {
 			if ps.metrics != nil {
@@ -192,6 +193,9 @@ func (ps *Server) LeaderTxn(ctx context.Context, r *pb.TxnRequest) (record *prot
 	if err != nil {
 		return nil, nil, fmt.Errorf("error building response: %w", err)
 	}
+	if err := ps.CheckWriteLease(); err != nil {
+		return nil, nil, err
+	}
 	return inserted, resp, nil
 }
 
@@ -216,7 +220,7 @@ func (ps *Server) executeObjectStorageTxn(ctx context.Context, tx *localdb.Tx, r
 		return fmt.Errorf("marshal chunk: %w", err)
 	}
 
-	writeCtx, cancel := context.WithTimeout(context.Background(), objectStorageWriteTimeout)
+	writeCtx, cancel := context.WithTimeout(ctx, objectStorageWriteTimeout)
 	defer cancel()
 	start := time.Now()
 	attempted, err := ps.writeChunk(writeCtx, key, data)
@@ -224,10 +228,10 @@ func (ps *Server) executeObjectStorageTxn(ctx context.Context, tx *localdb.Tx, r
 	if err != nil {
 		_ = tx.Rollback()
 		// Until the first PUT there is no ambiguous upload to recover.
-		if !attempted {
+		if !attempted || ps.CheckWriteLease() != nil {
 			return err
 		}
-		ps.startObjectStorageRecovery(key, data, err)
+		ps.startObjectStorageRecovery(ctx, key, data, err)
 		return fmt.Errorf("object storage upload failed: %w", err)
 	}
 	ps.logger.Debug("object_storage_write", "key", key, "kind", "chunk", "mode", "sync")
@@ -246,6 +250,9 @@ func (ps *Server) executeObjectStorageTxn(ctx context.Context, tx *localdb.Tx, r
 			)
 		}
 		return fmt.Errorf("failed to commit transaction: %w", err)
+	}
+	if err := ps.CheckWriteLease(); err != nil {
+		return err
 	}
 	if ps.metrics != nil {
 		ps.metrics.ObjectStorageRevision.Set(float64(record.Revision))
@@ -271,7 +278,11 @@ func (ps *Server) executeObjectStorageTxn(ctx context.Context, tx *localdb.Tx, r
 // On success the SQLite transaction is committed and the record is buffered
 // for async object storage write. On failure the transaction is rolled back,
 // timed-out Replicas are degraded, and a buffer flush is triggered.
-func (ps *Server) executeQuorumTxn(ctx context.Context, tx *localdb.Tx, record *proto.Record, strategy txnStrategy) error {
+func (ps *Server) executeQuorumTxn(termCtx context.Context, tx *localdb.Tx, record *proto.Record, strategy txnStrategy) error {
+	if err := ps.CheckWriteLease(); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
 	collector := newReceiptCollector(record.Revision, strategy.requiredReceipts)
 	ps.setReceiptCollector(collector)
 	defer ps.clearReceiptCollector()
@@ -280,9 +291,12 @@ func (ps *Server) executeQuorumTxn(ctx context.Context, tx *localdb.Tx, record *
 	ps.BroadcastRecord(record)
 
 	// Wait for quorum receipts.
-	if !collector.wait(ps.quorumReceiptTimeout) {
+	if !collector.wait(termCtx, ps.quorumReceiptTimeout) {
 		// Quorum not met — rollback.
 		_ = tx.Rollback()
+		if err := ps.CheckWriteLease(); err != nil {
+			return err
+		}
 		ps.syncRevision = record.Revision
 		if ps.metrics != nil {
 			ps.metrics.QuorumRollbacks.WithLabelValues("receipt_timeout").Inc()
@@ -307,13 +321,13 @@ func (ps *Server) executeQuorumTxn(ctx context.Context, tx *localdb.Tx, record *
 		// Trigger async flush of previously buffered records to object
 		// storage to ensure already-committed data reaches durable storage
 		// before we fall back to Path 1.
-		go func() {
-			flushCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ps.workers.Go(func() {
+			flushCtx, cancel := context.WithTimeout(termCtx, 30*time.Second)
 			defer cancel()
 			if err := ps.chunkBuffer.flush(flushCtx, "rollback"); err != nil {
 				ps.logger.Warn("quorum rollback buffer flush failed", "error", err)
 			}
-		}()
+		})
 
 		// committed_revision is NOT advanced. nextRevisionID is NOT
 		// incremented — the same revision will be reused on retry via
@@ -330,6 +344,9 @@ func (ps *Server) executeQuorumTxn(ctx context.Context, tx *localdb.Tx, record *
 		ps.syncRevision = record.Revision
 		return fmt.Errorf("failed to commit quorum transaction: %w", err)
 	}
+	if err := ps.CheckWriteLease(); err != nil {
+		return err
+	}
 
 	// Increment revision counter
 	ps.nextRevisionID.Add(1)
@@ -341,7 +358,10 @@ func (ps *Server) executeQuorumTxn(ctx context.Context, tx *localdb.Tx, record *
 	ps.BroadcastCommit(record.Revision)
 
 	// Buffer record for async object storage write.
-	if err := ps.chunkBuffer.bufferRecord(ctx, record); err != nil {
+	if err := ps.chunkBuffer.bufferRecord(termCtx, record); err != nil {
+		if leaseErr := ps.CheckWriteLease(); leaseErr != nil {
+			return leaseErr
+		}
 		ps.logger.Warn("chunk buffer failed after quorum commit",
 			"revision", record.Revision,
 			"error", err,
@@ -366,12 +386,10 @@ const objectStorageWriteTimeout = 10 * time.Second
 const objectStorageRecoveryMaxBackoff = 30 * time.Second
 
 // startObjectStorageRecovery transitions the Primary to Draining and retries
-// the failed object storage upload with exponential backoff in a background
-// goroutine. On success the Primary resigns leadership and restarts as
-// a Replica, allowing a fresh election. It retries the exact bytes that
-// failed: a failed upload may still have been stored, and a re-encoded chunk
-// would differ from it.
-func (ps *Server) startObjectStorageRecovery(key string, data []byte, cause error) {
+// the failed upload in the background with exponential backoff. It retries
+// the exact bytes because object storage may have accepted the first upload.
+// Once all buffered writes are durable, the Primary resigns without restarting.
+func (ps *Server) startObjectStorageRecovery(termCtx context.Context, key string, data []byte, cause error) {
 	ps.logger.Error("object storage upload failed after retry, starting recovery",
 		"key", key,
 		"error", cause,
@@ -384,11 +402,15 @@ func (ps *Server) startObjectStorageRecovery(key string, data []byte, cause erro
 		}
 	}
 
-	go func() {
+	ps.workers.Go(func() {
 		backoff := time.Second
 		for {
-			ctx, cancel := context.WithTimeout(context.Background(), objectStorageWriteTimeout)
+			ctx, cancel := context.WithTimeout(termCtx, objectStorageWriteTimeout)
 			err := ps.writeChunkIfMissing(ctx, key, data)
+			if err == nil {
+				// An earlier quorum batch may still be uploading separately.
+				err = ps.GracefulDrain(ctx)
+			}
 			cancel()
 
 			if err == nil {
@@ -406,16 +428,20 @@ func (ps *Server) startObjectStorageRecovery(key string, data []byte, cause erro
 			if ps.writeLease.check() != nil {
 				return
 			}
-			ps.logger.Warn("object storage recovery upload failed, retrying",
+			ps.logger.Warn("object storage recovery failed, retrying",
 				"key", key,
 				"backoff", backoff,
 				"error", err,
 			)
 
-			time.Sleep(backoff)
+			select {
+			case <-termCtx.Done():
+				return
+			case <-time.After(backoff):
+			}
 			backoff = min(2*backoff, objectStorageRecoveryMaxBackoff)
 		}
-	}()
+	})
 }
 
 // ParseTxnRequest validates a pb.TxnRequest and creates a proto.Record

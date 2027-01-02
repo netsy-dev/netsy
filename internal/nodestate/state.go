@@ -11,13 +11,12 @@ import (
 	"sync/atomic"
 )
 
-// State holds the current node state triple and enforces valid transitions.
+// State holds the current node state and enforces valid transitions.
 type State struct {
 	mu      sync.RWMutex
 	logger  *slog.Logger
 	metrics *StateMetrics
 	health  HealthState
-	elector ElectorState
 	primary PrimaryState
 	cluster ClusterState
 
@@ -30,12 +29,11 @@ type State struct {
 	memberID uint64
 }
 
-// New returns a State initialised to Loading / Follower / Replica.
+// New returns a State initialised to Loading / Replica.
 func New(logger *slog.Logger) *State {
 	return &State{
 		logger:  logger,
 		health:  HealthLoading,
-		elector: ElectorFollower,
 		primary: PrimaryReplica,
 	}
 }
@@ -53,13 +51,6 @@ func (s *State) Health() HealthState {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.health
-}
-
-// Elector returns the current ElectorState.
-func (s *State) Elector() ElectorState {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.elector
 }
 
 // Primary returns the current PrimaryState.
@@ -87,28 +78,6 @@ func (s *State) SetHealth(to HealthState) error {
 	)
 	if s.metrics != nil {
 		s.metrics.SetHealth(string(to))
-	}
-	return nil
-}
-
-// SetElector transitions the ElectorState. It returns an error if the
-// transition is not valid.
-func (s *State) SetElector(to ElectorState) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	from := s.elector
-	if !validElectorTransition(from, to) {
-		return fmt.Errorf("invalid elector transition: %s -> %s", from, to)
-	}
-	s.elector = to
-	s.logger.Info("state_transition",
-		"state_type", "elector",
-		"previous", string(from),
-		"new", string(to),
-	)
-	if s.metrics != nil {
-		s.metrics.SetElector(string(to))
 	}
 	return nil
 }

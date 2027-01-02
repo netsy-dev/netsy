@@ -110,15 +110,13 @@ Define an instance template for Netsy nodes. The template delivers signed per-in
             "class": "STANDARD",
             "encryption": "provider-managed"
           },
-          "heartbeat_interval": "1s",
-          "elector": {
+          "membership": {
+            "heartbeat_interval": "1s",
             "degradation_count": 2,
-            "deregistration_timeout": "3m",
-            "primary_prior_timeout": "5s"
+            "deregistration_timeout": "3m"
           },
           "replication": {
             "quorum": -1,
-            "degradation_count": 2,
             "chunk_buffer": {
               "threshold_size_mb": 4,
               "threshold_age": "1m"

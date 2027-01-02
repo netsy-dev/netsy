@@ -7,6 +7,7 @@ package node
 import (
 	"context"
 	"log/slog"
+	"sync/atomic"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -31,20 +32,20 @@ type WatchRevisionSource interface {
 	SetWatchAdmissionFloor(revision int64) error
 }
 
-// Server implements the proto.NodeServer gRPC interface. It is hosted
-// by every Node and called by the Elector for cluster state pushes and
-// node state queries during Primary election.
+// Server implements the Node gRPC service on every Node. The Primary calls
+// it to check Revisions, push Cluster State and coordinate compaction.
 type Server struct {
 	proto.UnimplementedNodeServer
 
-	logger    *slog.Logger
-	nodeID    string
-	startTime int64
-	state     *nodestate.State
-	db        RevisionSource
-	peers     *peerclient.Manager
-	watches   WatchRevisionSource
-	guard     *ElectorGuard
+	logger     *slog.Logger
+	nodeID     string
+	startTime  int64
+	state      *nodestate.State
+	db         RevisionSource
+	peers      *peerclient.Manager
+	watches    WatchRevisionSource
+	onHandover atomic.Pointer[func()]
+	onStarting func(context.Context)
 }
 
 // NewServer creates a new Node gRPC server.
@@ -65,12 +66,11 @@ func NewServer(
 		db:        db,
 		peers:     peers,
 		watches:   watches,
-		guard:     NewElectorGuard(logger),
 	}
 }
 
-// GetNodeState returns the current node state triple, latest revision,
-// and start time. Called by the Elector during primary election.
+// GetNodeState returns the Node's health, role, latest Revision and start
+// time so the Primary can compare candidates during the Revision audit.
 func (s *Server) GetNodeState(_ context.Context, _ *emptypb.Empty) (*proto.NodeState, error) {
 	latestRevision, err := s.db.LatestRevision()
 	if err != nil {
@@ -80,40 +80,45 @@ func (s *Server) GetNodeState(_ context.Context, _ *emptypb.Empty) (*proto.NodeS
 	return &proto.NodeState{
 		NodeId:         s.nodeID,
 		HealthState:    nodestate.HealthToProto(s.state.Health()),
-		ElectorState:   nodestate.ElectorToProto(s.state.Elector()),
 		PrimaryState:   nodestate.PrimaryToProto(s.state.Primary()),
 		LatestRevision: latestRevision,
 		StartTime:      s.startTime,
 	}, nil
 }
 
-// PushClusterState receives and applies a cluster state update from the
-// Elector. It validates the update, checks for split-brain, converts the
-// proto message to the internal type, and delegates to the applier.
+// SetOnHandover installs the election wake-up callback.
+func (s *Server) SetOnHandover(fn func()) {
+	s.onHandover.Store(&fn)
+}
+
+// SendHandoverNotice prompts the local election loop to check for a new term.
+func (s *Server) SendHandoverNotice(_ context.Context, _ *emptypb.Empty) (*emptypb.Empty, error) {
+	if wake := s.onHandover.Load(); wake != nil && *wake != nil {
+		(*wake)()
+	}
+	return &emptypb.Empty{}, nil
+}
+
+// SetOnStarting installs the heartbeat probe used before a revision audit.
+func (s *Server) SetOnStarting(fn func(context.Context)) { s.onStarting = fn }
+
+// PushClusterState validates and applies a Cluster State update from the
+// Primary. It rejects stale or conflicting updates and any attempt to make
+// this Node Primary remotely. Only a local election win can do that.
 func (s *Server) PushClusterState(ctx context.Context, req *proto.ClusterState) (*emptypb.Empty, error) {
-	if req.GetElector() == nil {
-		return nil, status.Error(codes.InvalidArgument, "elector info is required")
-	}
-
-	electorNodeID := req.GetElector().GetNodeId()
-	if electorNodeID == "" {
-		return nil, status.Error(codes.InvalidArgument, "elector node_id is required")
-	}
-
-	if err := s.guard.Check(electorNodeID, req.GetElectorTerm()); err != nil {
-		return nil, status.Errorf(codes.FailedPrecondition, "split-brain detected: %v", err)
-	}
-
 	cs := nodestate.ClusterStateFromProto(req)
-
-	s.logger.Info("received cluster state push",
-		"elector_node_id", cs.Elector.NodeID,
-		"elector_term", cs.ElectorTerm,
-		"primary_node_id", cs.Primary.NodeID,
-	)
-
-	s.peers.ApplyClusterState(ctx, cs)
-
+	if cs.Primary.NodeID == "" {
+		return nil, status.Error(codes.InvalidArgument, "primary node_id is required")
+	}
+	if cs.Primary.NodeID == s.nodeID {
+		return nil, status.Error(codes.FailedPrecondition, "remote push cannot elect this node")
+	}
+	if !s.peers.ApplyClusterState(ctx, cs) {
+		return nil, status.Errorf(codes.FailedPrecondition, "stale or conflicting primary %s at term %d", cs.Primary.NodeID, cs.PrimaryTerm)
+	}
+	if cs.PrimaryState == nodestate.PrimaryStarting && s.onStarting != nil {
+		s.onStarting(ctx)
+	}
 	return &emptypb.Empty{}, nil
 }
 

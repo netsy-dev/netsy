@@ -34,10 +34,12 @@ func TestApplyClusterStateSerializesPrimaryChangeCallbacks(t *testing.T) {
 	})
 
 	selfPrimary := nodestate.ClusterState{
-		Primary: nodestate.NodeInfo{NodeID: "node-a"},
+		PrimaryTerm: 1,
+		Primary:     nodestate.NodeInfo{NodeID: "node-a"},
 	}
 	remotePrimary := nodestate.ClusterState{
-		Primary: nodestate.NodeInfo{NodeID: "node-b"},
+		PrimaryTerm: 2,
+		Primary:     nodestate.NodeInfo{NodeID: "node-b"},
 	}
 
 	firstDone := make(chan struct{})
@@ -81,23 +83,33 @@ func TestApplyClusterStateSerializesPrimaryChangeCallbacks(t *testing.T) {
 	}
 }
 
-// TestApplyClusterStateSwitchesNewElectorToLocalClient checks that a node
-// that has just become Elector stops using its connection to the previous
-// Elector, even though it recorded itself as Elector before the push.
-func TestApplyClusterStateSwitchesNewElectorToLocalClient(t *testing.T) {
-	t.Parallel()
-
+// TestPrimaryConnectionTracksTerm checks that a new term forces a reconnect
+// even when the same Node wins again.
+func TestPrimaryConnectionTracksTerm(t *testing.T) {
 	state := nodestate.New(slog.Default())
 	manager := NewManager(slog.Default(), "node-b", nil, state)
-	if err := manager.ConnectElector("node-a", "127.0.0.1:1"); err != nil {
+	t.Cleanup(manager.Close)
+	remote := nodestate.NodeInfo{NodeID: "node-a", PeerAdvertiseAddr: "127.0.0.1:1"}
+	state.SetClusterState(nodestate.ClusterState{Primary: remote, PrimaryTerm: 1})
+	if err := manager.ConnectPrimary(remote.NodeID, remote.PeerAdvertiseAddr); err != nil {
 		t.Fatal(err)
 	}
-
-	self := nodestate.NodeInfo{NodeID: "node-b", PeerAdvertiseAddr: "127.0.0.1:2"}
-	state.SetClusterElector(self, 2)
-	manager.ApplyClusterState(context.Background(), nodestate.ClusterState{Elector: self, ElectorTerm: 2})
-
-	if _, ok := manager.ElectorClient().(*localElectorClient); !ok {
-		t.Fatalf("ElectorClient() = %T, want the local Elector client", manager.ElectorClient())
+	first := manager.primaryConn
+	if manager.PrimaryClient() == nil || manager.PrimaryKVClient() == nil {
+		t.Fatal("missing remote clients")
+	}
+	manager.ApplyClusterState(t.Context(), state.ClusterState())
+	if manager.primaryConn != first {
+		t.Fatal("reconnected without a change")
+	}
+	state.SetClusterState(nodestate.ClusterState{Primary: remote, PrimaryTerm: 2})
+	manager.ApplyClusterState(t.Context(), state.ClusterState())
+	if manager.primaryConn == first || manager.PrimaryClient() == nil {
+		t.Fatal("did not reconnect on term change")
+	}
+	state.SetClusterState(nodestate.ClusterState{Primary: nodestate.NodeInfo{NodeID: "node-b"}, PrimaryTerm: 3})
+	manager.ApplyClusterState(t.Context(), state.ClusterState())
+	if manager.PrimaryClient() != nil || manager.PrimaryKVClient() != nil {
+		t.Fatal("local Primary should have no outbound clients")
 	}
 }

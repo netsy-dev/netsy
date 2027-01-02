@@ -2,7 +2,7 @@
 // Copyright The Netsy Authors
 // SPDX-License-Identifier: Apache-2.0
 
-package elector
+package primary
 
 import (
 	"context"
@@ -26,7 +26,7 @@ func (e *electionSequence) WaitForNextElection(context.Context, time.Time) (s3le
 
 // TestWaitForFirstElectionSkipsOwnStaleRecord checks that a node restarted
 // while the lockfile still names it, but that isn't the leader, waits for a
-// cycle with a real Elector instead of treating itself as one.
+// cycle with a real Primary instead of treating itself as one.
 func TestWaitForFirstElectionSkipsOwnStaleRecord(t *testing.T) {
 	lease := &electionSequence{statuses: []s3lect.LeadershipStatus{
 		{IsLeader: false, LeaderID: "node-1"},

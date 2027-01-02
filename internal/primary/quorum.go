@@ -5,6 +5,7 @@
 package primary
 
 import (
+	"context"
 	"sync"
 	"time"
 
@@ -97,8 +98,10 @@ func (c *receiptCollector) collectReceipt(nodeID string) {
 
 // wait blocks until either the quorum threshold is met or the timeout
 // elapses. It returns true when quorum was achieved.
-func (c *receiptCollector) wait(timeout time.Duration) bool {
+func (c *receiptCollector) wait(ctx context.Context, timeout time.Duration) bool {
 	select {
+	case <-ctx.Done():
+		return false
 	case <-c.doneCh:
 		return true
 	case <-time.After(timeout):

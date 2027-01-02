@@ -64,14 +64,14 @@ func TestFlushAfterDenial(t *testing.T) {
 	if err := b.bufferRecord(t.Context(), testReplicatedRecord(42, nil)); err != nil {
 		t.Fatal(err)
 	}
-	srv.writeLease.setDeadline(time.Time{})
+	srv.writeLease.term.Load().cancel()
 	if err := b.flush(t.Context(), "age"); !errors.Is(err, errWriteLeaseExpired) {
 		t.Fatalf("flush after denial: %v", err)
 	}
 	if store.calls != 0 || len(b.records) != 1 {
 		t.Fatalf("after denial: %d uploads, %d records", store.calls, len(b.records))
 	}
-	srv.writeLease.setDeadline(time.Now().Add(time.Hour))
+	srv.writeLease.bind(t.Context(), func() bool { return true })
 	if err := b.flush(t.Context(), "age"); err != nil || store.calls != 1 || len(b.records) != 0 {
 		t.Fatalf("after renewal: %d uploads, %d records, error %v", store.calls, len(b.records), err)
 	}

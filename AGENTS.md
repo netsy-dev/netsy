@@ -4,13 +4,14 @@
 
 - **Always use `make build`** to build — never use `go build` directly. `make build` injects version info via linker flags that `go build` misses.
 - **Always use `make proto`** to regenerate protobuf files — never run `protoc` directly.
+- **Object storage**: Preserve compatibility with existing buckets. Get explicit approval before changing which objects Netsy writes, their paths, or their formats. Keep `.netsy` chunks and snapshots forward-compatible and verify that new releases read files from earlier releases.
 
 ## Build & Test Commands
 
 - **Setup**: `make setup` — install pinned tools (from `mise.toml` and the `gh actions-lock` extension) and git hooks
 - **Build**: `make build` — builds netsy binary with version info
 - **Test**: `make test` — run all tests with race detector
-- **E2E**: `make e2e` — end-to-end tests on real 1-node and 3-node clusters with SeaweedFS (needs `weed`; `RUN=regex` to filter). See `docs/development.md`
+- **E2E**: `make e2e` — end-to-end tests with SeaweedFS on 1-, 3- and 5-node clusters (needs `weed`; `RUN=regex` to filter). See `docs/development.md`
 - **Format**: `make fmt` — format Go source files
 - **Lint**: `make lint` — run golangci-lint, shellcheck, actionlint and zizmor
 - **Precommit**: `make precommit` — read-only checks: formatting, `go mod tidy`, the actions lockfile and lint
@@ -46,6 +47,7 @@ go tool -modfile=tools/go.mod overmind echo s3
 
 ## Documentation
 
+- Use the names and capitalisation in [Terminology](docs/design/overview.md#terminology) throughout the docs. Refer to the Primary by name rather than introducing synonyms such as “lease holder”. Keep literal identifiers unchanged.
 - `docs/design/` — internal design documents (observability, architecture)
 - `docs/deployment/` — deployment guides (config reference, TLS certificates, systemd)
 - `docs/development.md` — local development setup
@@ -111,20 +113,18 @@ internal/
 ├── commonapi/           # Shared request handling logic used by Client and Peer APIs
 ├── config/              # Environment variable and JSONC config file loading and validation
 ├── datafile/            # .netsy data file format reader/writer with CRC validation
-├── datastore/           # Object storage chunk and snapshot management
+├── datastore/           # Bucket configuration, Chunk and Snapshot management
 ├── discovery/           # Node registration and member ID mapping in object storage
-├── elector/             # s3lect leader election, Elector gRPC service, Primary election
 ├── healthserver/        # etcd-compatible HTTP /health, /livez and /readyz endpoints
-├── heartbeat/           # Outbound heartbeat sender to Elector and Primary
+├── heartbeat/           # Outbound Heartbeats to the Primary
 ├── localdb/             # SQLite database operations, schema, and migrations
 ├── mtls/                # Mutual TLS configuration, certificate validation, and identity extraction
 ├── node/                # Node gRPC service (GetNodeState, PushClusterState, etc.)
-├── nodestate/           # Runtime state tracking (Health, Elector, Primary, Cluster State)
+├── nodestate/           # Runtime state tracking (Health, Primary, Cluster State)
 ├── peerclient/          # Outbound gRPC connection manager for peer Nodes
-├── primary/             # Primary gRPC service, transaction processing, quorum, chunk buffer
-├── proto/               # Generated protobuf Go types for Elector, Primary, Node services
+├── primary/             # Primary election, membership, transactions, quorum, and replication
+├── proto/               # Generated protobuf Go types for Primary and Node services
 ├── replication/         # Replica-side Follow stream client and self-degradation
 ├── snapshot/            # Periodic snapshot creation worker
-├── storage/             # Object storage abstraction layer (S3, GCS, in-memory)
 └── watch/               # Watch subscription manager and event distribution
 ```

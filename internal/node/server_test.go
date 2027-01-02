@@ -10,6 +10,8 @@ import (
 	"log/slog"
 	"testing"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	"github.com/netsy-dev/netsy/v2/internal/nodestate"
@@ -78,9 +80,6 @@ func TestGetNodeState(t *testing.T) {
 	}
 	if resp.GetPrimaryState() != proto.PrimaryState_PRIMARY_REPLICA {
 		t.Fatalf("expected replica, got %v", resp.GetPrimaryState())
-	}
-	if resp.GetElectorState() != proto.ElectorState_ELECTOR_FOLLOWER {
-		t.Fatalf("expected follower, got %v", resp.GetElectorState())
 	}
 }
 
@@ -190,55 +189,47 @@ func TestSendCompactionNoticeRejected(t *testing.T) {
 	}
 }
 
-func TestPushClusterStateMissingElector(t *testing.T) {
+// TestPushClusterState checks that stale or conflicting updates leave Cluster State intact.
+func TestPushClusterState(t *testing.T) {
 	srv := newTestServer(0)
-
-	_, err := srv.PushClusterState(context.Background(), &proto.ClusterState{})
-	if err == nil {
-		t.Fatal("expected error for missing elector info")
+	t.Cleanup(srv.peers.Close)
+	for _, tt := range []struct {
+		id   string
+		term uint64
+		code codes.Code
+	}{
+		{"", 0, codes.InvalidArgument},
+		{"node-a", 8, codes.FailedPrecondition},
+		{"node-b", 5, codes.OK},
+		{"node-b", 5, codes.OK},
+		{"node-c", 5, codes.FailedPrecondition},
+		{"node-c", 6, codes.OK},
+		{"node-b", 5, codes.FailedPrecondition},
+		{"node-c", 0, codes.FailedPrecondition},
+		{"node-b", 7, codes.OK},
+	} {
+		before := srv.state.ClusterState()
+		cs := nodestate.ClusterState{Primary: nodestate.NodeInfo{NodeID: tt.id, MemberID: 2}, PrimaryTerm: tt.term, PrimaryState: nodestate.PrimaryActive}
+		_, err := srv.PushClusterState(t.Context(), nodestate.ClusterStateToProto(cs))
+		if status.Code(err) != tt.code {
+			t.Fatalf("push %+v: got %v, want %v", cs, err, tt.code)
+		}
+		want := before
+		if err == nil {
+			want = cs
+		}
+		if got := srv.state.ClusterState(); got != want || srv.state.Primary() != nodestate.PrimaryReplica {
+			t.Fatalf("push %+v: got %+v (%s), want %+v (replica)", cs, got, srv.state.Primary(), want)
+		}
 	}
 }
 
-func TestPushClusterStateMissingElectorNodeID(t *testing.T) {
+// TestSendHandoverNotice checks that a notice wakes the election loop once.
+func TestSendHandoverNotice(t *testing.T) {
 	srv := newTestServer(0)
-
-	_, err := srv.PushClusterState(context.Background(), &proto.ClusterState{
-		Elector: &proto.NodeInfo{},
-	})
-	if err == nil {
-		t.Fatal("expected error for empty elector node_id")
-	}
-}
-
-func TestPushClusterStateUpdatesState(t *testing.T) {
-	srv := newTestServer(0)
-
-	cs := &proto.ClusterState{
-		Elector: &proto.NodeInfo{
-			NodeId:               "elector-1",
-			MemberId:             1,
-			PeerAdvertiseAddress: "10.0.0.1:2381",
-		},
-		Primary: &proto.NodeInfo{
-			NodeId:               "primary-1",
-			MemberId:             2,
-			PeerAdvertiseAddress: "10.0.0.2:2381",
-		},
-	}
-
-	_, err := srv.PushClusterState(context.Background(), cs)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	got := srv.state.ClusterState()
-	if got.Elector.NodeID != "elector-1" {
-		t.Fatalf("expected elector-1, got %s", got.Elector.NodeID)
-	}
-	if got.Primary.NodeID != "primary-1" {
-		t.Fatalf("expected primary-1, got %s", got.Primary.NodeID)
-	}
-	if got.Primary.MemberID != 2 {
-		t.Fatalf("expected member_id 2, got %d", got.Primary.MemberID)
+	calls := 0
+	srv.SetOnHandover(func() { calls++ })
+	if _, err := srv.SendHandoverNotice(t.Context(), &emptypb.Empty{}); err != nil || calls != 1 {
+		t.Fatalf("SendHandoverNotice: err = %v, calls = %d, want one", err, calls)
 	}
 }

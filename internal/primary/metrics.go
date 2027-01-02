@@ -12,6 +12,16 @@ import (
 // through a RoleGroup and disappear from scrape output when the node is
 // not the Primary.
 type Metrics struct {
+	// Membership and election
+	RegisteredNodes         prometheus.Gauge
+	HealthyNodes            prometheus.Gauge
+	DegradedNodes           prometheus.Gauge
+	PrimaryElections        *prometheus.CounterVec
+	PrimaryElectionFailures *prometheus.CounterVec
+	PrimaryElectionDuration *prometheus.HistogramVec
+	PrimaryElectionContacts *prometheus.CounterVec
+	AutoDeregistrations     prometheus.Counter
+
 	// Write path
 	WritePath         *prometheus.GaugeVec
 	WriteTransactions *prometheus.CounterVec
@@ -49,6 +59,40 @@ type Metrics struct {
 // NewMetrics creates all Primary-scoped Prometheus metrics.
 func NewMetrics() *Metrics {
 	return &Metrics{
+		RegisteredNodes: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "netsy_primary_registered_nodes",
+			Help: "Number of currently registered Nodes in the Primary's in-memory map.",
+		}),
+		HealthyNodes: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "netsy_primary_healthy_nodes",
+			Help: "Number of Nodes currently in Healthy Health State.",
+		}),
+		DegradedNodes: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "netsy_primary_degraded_nodes",
+			Help: "Number of Nodes currently in Degraded Health State.",
+		}),
+		PrimaryElections: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "netsy_primary_elections_total",
+			Help: "Primary elections run by this Node as the Primary.",
+		}, []string{"result"}),
+		PrimaryElectionFailures: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "netsy_primary_election_failures_total",
+			Help: "Failed Primary elections by failure reason.",
+		}, []string{"reason"}),
+		PrimaryElectionDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "netsy_primary_election_duration_seconds",
+			Help:    "End-to-end Primary election duration.",
+			Buckets: prometheus.DefBuckets,
+		}, []string{"result"}),
+		PrimaryElectionContacts: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "netsy_primary_election_contacts_total",
+			Help: "Node contact attempts during Primary elections.",
+		}, []string{"result"}),
+		AutoDeregistrations: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "netsy_primary_auto_deregistrations_total",
+			Help: "Nodes automatically deregistered after exceeding deregistration timeout.",
+		}),
+
 		WritePath: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "netsy_primary_write_path",
 			Help: "Current write path. Exactly one label value is 1.",
@@ -155,6 +199,14 @@ func NewMetrics() *Metrics {
 // with a RoleGroup.
 func (m *Metrics) Collectors() []prometheus.Collector {
 	return []prometheus.Collector{
+		m.RegisteredNodes,
+		m.HealthyNodes,
+		m.DegradedNodes,
+		m.PrimaryElections,
+		m.PrimaryElectionFailures,
+		m.PrimaryElectionDuration,
+		m.PrimaryElectionContacts,
+		m.AutoDeregistrations,
 		m.WritePath,
 		m.WriteTransactions,
 		m.WriteDuration,

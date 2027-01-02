@@ -21,18 +21,35 @@ func (s *Server) runPreflight(ctx context.Context) {
 	for ctx.Err() == nil && s.state.Primary() == nodestate.PrimaryStarting {
 		s.logger.Info("primary_preflight_stage_started", "stage", "preflight")
 		stageStart := time.Now()
+		// Drain must wait for any in-flight reconciliation writes before resigning.
+		select {
+		case s.leaderTxnGate <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
 		err := s.runPreflightPass(ctx)
+		if err == nil {
+			err = s.checkPreflight(ctx)
+		}
+		if err == nil {
+			// The new term has audited membership and reconciled storage.
+			s.quorumBlocked = false
+			s.syncRevision = 0
+			s.lastWritePath = ""
+			err = s.state.SetPrimary(nodestate.PrimaryActive)
+		}
+		<-s.leaderTxnGate
 		switch {
 		case err == nil:
 			if s.metrics != nil {
 				s.metrics.PreflightStageDur.WithLabelValues("preflight", "success").Observe(time.Since(stageStart).Seconds())
 			}
 			s.logger.Info("primary_preflight_stage_completed", "stage", "preflight", "result", "success", "duration_ms", time.Since(stageStart).Milliseconds())
-			if err := s.state.SetPrimary(nodestate.PrimaryActive); err != nil {
-				s.logger.Error("failed to transition primary to active after preflight", "error", err)
+			if s.CheckWriteLease() == nil && s.state.Primary() == nodestate.PrimaryActive {
+				s.pushClusterState(ctx)
 			}
 			return
-		case errors.Is(err, context.Canceled), errors.Is(err, errPreflightStopped):
+		case errors.Is(err, context.Canceled), errors.Is(err, errPreflightStopped), errors.Is(err, errWriteLeaseExpired):
 			return
 		default:
 			if s.metrics != nil {
@@ -55,11 +72,19 @@ func (s *Server) runPreflight(ctx context.Context) {
 	}
 }
 
+// checkPreflight stops reconciliation on cancellation, drain or lease loss.
+func (s *Server) checkPreflight(ctx context.Context) error {
+	if ctx.Err() != nil || s.state.Primary() != nodestate.PrimaryStarting {
+		return errPreflightStopped
+	}
+	return s.CheckWriteLease()
+}
+
 // runPreflightPass performs one complete Primary preflight pass from durable
 // object-storage reconciliation through committed revision activation.
 func (s *Server) runPreflightPass(ctx context.Context) error {
 	// Even an empty database needs a lease before accepting its first write.
-	if err := s.writeLease.check(); err != nil {
+	if err := s.checkPreflight(ctx); err != nil {
 		return err
 	}
 	s.logger.Info("primary preflight started")
@@ -76,8 +101,8 @@ func (s *Server) runPreflightPass(ctx context.Context) error {
 	durableRevision := int64(0)
 	trusted := s.state.Committed()
 	err = datastore.ReplayDurable(ctx, s.logger, s.storageClient, latestSnapshotInfo, s.storageMetrics, func(record *pb.Record) error {
-		if s.state.Primary() != nodestate.PrimaryStarting {
-			return errPreflightStopped
+		if err := s.checkPreflight(ctx); err != nil {
+			return err
 		}
 		// A later synchronous write can land before an earlier buffered batch.
 		for rev := durableRevision + 1; rev < record.Revision; rev++ {
@@ -111,6 +136,9 @@ func (s *Server) runPreflightPass(ctx context.Context) error {
 	// committed revision starts at 1 for parity with etcd. The records-replay
 	// loop below uploads it as a normal chunk.
 	if durableRevision == 0 && latestLocalRevision == 0 {
+		if err := s.checkPreflight(ctx); err != nil {
+			return err
+		}
 		initial := &pb.Record{
 			Revision: 1,
 			Key:      []byte(initialRecordKey),
@@ -130,14 +158,8 @@ func (s *Server) runPreflightPass(ctx context.Context) error {
 	}
 
 	for _, record := range records {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-		}
-
-		if s.state.Primary() != nodestate.PrimaryStarting {
-			return errPreflightStopped
+		if err := s.checkPreflight(ctx); err != nil {
+			return err
 		}
 
 		if err := s.writeRecordIfMissing(ctx, record); err != nil {
@@ -155,11 +177,13 @@ func (s *Server) runPreflightPass(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("derive compaction revision during primary preflight: %w", err)
 		}
+		if err := s.checkPreflight(ctx); err != nil {
+			return err
+		}
 		if err := s.db.PersistCompactionRevision(currentCompactionRevision); err != nil {
 			return fmt.Errorf("persist compaction revision during primary preflight: %w", err)
 		}
 	}
-	s.state.SetCompaction(currentCompactionRevision)
 
 	latestRevision, err := s.db.LatestRevision()
 	if err != nil {
@@ -167,10 +191,7 @@ func (s *Server) runPreflightPass(ctx context.Context) error {
 	}
 
 	// Reconciliation can outlast the lease that started this pass.
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := s.writeLease.check(); err != nil {
+	if err := s.checkPreflight(ctx); err != nil {
 		return err
 	}
 
@@ -178,6 +199,7 @@ func (s *Server) runPreflightPass(ctx context.Context) error {
 	// pass or from the replay above.
 	s.chunkBuffer.noteWritten(latestRevision)
 
+	s.state.SetCompaction(currentCompactionRevision)
 	s.state.SetCommitted(latestRevision)
 	if s.watchManager != nil {
 		s.watchManager.DeliverCommitted(latestRevision)

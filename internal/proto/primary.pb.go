@@ -26,7 +26,319 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// Initial is the first message the Primary sends on a new Follow stream,
+// RegisterNodeRequest supplies the Node's ID and advertised addresses
+// when it joins or rejoins the Cluster.
+type RegisterNodeRequest struct {
+	state                  protoimpl.MessageState `protogen:"open.v1"`
+	NodeId                 string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
+	ClientAdvertiseAddress string                 `protobuf:"bytes,2,opt,name=client_advertise_address,json=clientAdvertiseAddress,proto3" json:"client_advertise_address,omitempty"`
+	PeerAdvertiseAddress   string                 `protobuf:"bytes,3,opt,name=peer_advertise_address,json=peerAdvertiseAddress,proto3" json:"peer_advertise_address,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
+}
+
+func (x *RegisterNodeRequest) Reset() {
+	*x = RegisterNodeRequest{}
+	mi := &file_proto_primary_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RegisterNodeRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RegisterNodeRequest) ProtoMessage() {}
+
+func (x *RegisterNodeRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_primary_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RegisterNodeRequest.ProtoReflect.Descriptor instead.
+func (*RegisterNodeRequest) Descriptor() ([]byte, []int) {
+	return file_proto_primary_proto_rawDescGZIP(), []int{0}
+}
+
+func (x *RegisterNodeRequest) GetNodeId() string {
+	if x != nil {
+		return x.NodeId
+	}
+	return ""
+}
+
+func (x *RegisterNodeRequest) GetClientAdvertiseAddress() string {
+	if x != nil {
+		return x.ClientAdvertiseAddress
+	}
+	return ""
+}
+
+func (x *RegisterNodeRequest) GetPeerAdvertiseAddress() string {
+	if x != nil {
+		return x.PeerAdvertiseAddress
+	}
+	return ""
+}
+
+// RegisterNodeResponse returns the Node's stable etcd member ID and Cluster State.
+type RegisterNodeResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	MemberId      uint64                 `protobuf:"varint,1,opt,name=member_id,json=memberId,proto3" json:"member_id,omitempty"`
+	ClusterState  *ClusterState          `protobuf:"bytes,2,opt,name=cluster_state,json=clusterState,proto3" json:"cluster_state,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RegisterNodeResponse) Reset() {
+	*x = RegisterNodeResponse{}
+	mi := &file_proto_primary_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RegisterNodeResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RegisterNodeResponse) ProtoMessage() {}
+
+func (x *RegisterNodeResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_primary_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RegisterNodeResponse.ProtoReflect.Descriptor instead.
+func (*RegisterNodeResponse) Descriptor() ([]byte, []int) {
+	return file_proto_primary_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *RegisterNodeResponse) GetMemberId() uint64 {
+	if x != nil {
+		return x.MemberId
+	}
+	return 0
+}
+
+func (x *RegisterNodeResponse) GetClusterState() *ClusterState {
+	if x != nil {
+		return x.ClusterState
+	}
+	return nil
+}
+
+// DeregisterNodeRequest is sent by a Node during graceful shutdown.
+type DeregisterNodeRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	NodeId        string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeregisterNodeRequest) Reset() {
+	*x = DeregisterNodeRequest{}
+	mi := &file_proto_primary_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeregisterNodeRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeregisterNodeRequest) ProtoMessage() {}
+
+func (x *DeregisterNodeRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_primary_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeregisterNodeRequest.ProtoReflect.Descriptor instead.
+func (*DeregisterNodeRequest) Descriptor() ([]byte, []int) {
+	return file_proto_primary_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *DeregisterNodeRequest) GetNodeId() string {
+	if x != nil {
+		return x.NodeId
+	}
+	return ""
+}
+
+// GetMemberListRequest asks the Primary for the current Cluster membership.
+type GetMemberListRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetMemberListRequest) Reset() {
+	*x = GetMemberListRequest{}
+	mi := &file_proto_primary_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetMemberListRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetMemberListRequest) ProtoMessage() {}
+
+func (x *GetMemberListRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_primary_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetMemberListRequest.ProtoReflect.Descriptor instead.
+func (*GetMemberListRequest) Descriptor() ([]byte, []int) {
+	return file_proto_primary_proto_rawDescGZIP(), []int{3}
+}
+
+// GetMemberListResponse lists all registered Nodes with their stable etcd
+// member IDs and advertised addresses.
+type GetMemberListResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Members       []*MemberEntry         `protobuf:"bytes,1,rep,name=members,proto3" json:"members,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetMemberListResponse) Reset() {
+	*x = GetMemberListResponse{}
+	mi := &file_proto_primary_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetMemberListResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetMemberListResponse) ProtoMessage() {}
+
+func (x *GetMemberListResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_primary_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetMemberListResponse.ProtoReflect.Descriptor instead.
+func (*GetMemberListResponse) Descriptor() ([]byte, []int) {
+	return file_proto_primary_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *GetMemberListResponse) GetMembers() []*MemberEntry {
+	if x != nil {
+		return x.Members
+	}
+	return nil
+}
+
+// MemberEntry pairs a Node's stable etcd member ID with its advertised addresses.
+type MemberEntry struct {
+	state                  protoimpl.MessageState `protogen:"open.v1"`
+	NodeId                 string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
+	MemberId               uint64                 `protobuf:"varint,2,opt,name=member_id,json=memberId,proto3" json:"member_id,omitempty"`
+	ClientAdvertiseAddress string                 `protobuf:"bytes,3,opt,name=client_advertise_address,json=clientAdvertiseAddress,proto3" json:"client_advertise_address,omitempty"`
+	PeerAdvertiseAddress   string                 `protobuf:"bytes,4,opt,name=peer_advertise_address,json=peerAdvertiseAddress,proto3" json:"peer_advertise_address,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
+}
+
+func (x *MemberEntry) Reset() {
+	*x = MemberEntry{}
+	mi := &file_proto_primary_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MemberEntry) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MemberEntry) ProtoMessage() {}
+
+func (x *MemberEntry) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_primary_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MemberEntry.ProtoReflect.Descriptor instead.
+func (*MemberEntry) Descriptor() ([]byte, []int) {
+	return file_proto_primary_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *MemberEntry) GetNodeId() string {
+	if x != nil {
+		return x.NodeId
+	}
+	return ""
+}
+
+func (x *MemberEntry) GetMemberId() uint64 {
+	if x != nil {
+		return x.MemberId
+	}
+	return 0
+}
+
+func (x *MemberEntry) GetClientAdvertiseAddress() string {
+	if x != nil {
+		return x.ClientAdvertiseAddress
+	}
+	return ""
+}
+
+func (x *MemberEntry) GetPeerAdvertiseAddress() string {
+	if x != nil {
+		return x.PeerAdvertiseAddress
+	}
+	return ""
+}
+
+// Initial follows any missed Records on a new Follow stream,
 // providing the Replica with the current committed and compaction revisions.
 type Initial struct {
 	state              protoimpl.MessageState `protogen:"open.v1"`
@@ -38,7 +350,7 @@ type Initial struct {
 
 func (x *Initial) Reset() {
 	*x = Initial{}
-	mi := &file_proto_primary_proto_msgTypes[0]
+	mi := &file_proto_primary_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -50,7 +362,7 @@ func (x *Initial) String() string {
 func (*Initial) ProtoMessage() {}
 
 func (x *Initial) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_primary_proto_msgTypes[0]
+	mi := &file_proto_primary_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -63,7 +375,7 @@ func (x *Initial) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Initial.ProtoReflect.Descriptor instead.
 func (*Initial) Descriptor() ([]byte, []int) {
-	return file_proto_primary_proto_rawDescGZIP(), []int{0}
+	return file_proto_primary_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *Initial) GetCommittedRevision() int64 {
@@ -96,7 +408,7 @@ type PrimaryMessage struct {
 
 func (x *PrimaryMessage) Reset() {
 	*x = PrimaryMessage{}
-	mi := &file_proto_primary_proto_msgTypes[1]
+	mi := &file_proto_primary_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -108,7 +420,7 @@ func (x *PrimaryMessage) String() string {
 func (*PrimaryMessage) ProtoMessage() {}
 
 func (x *PrimaryMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_primary_proto_msgTypes[1]
+	mi := &file_proto_primary_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -121,7 +433,7 @@ func (x *PrimaryMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PrimaryMessage.ProtoReflect.Descriptor instead.
 func (*PrimaryMessage) Descriptor() ([]byte, []int) {
-	return file_proto_primary_proto_rawDescGZIP(), []int{1}
+	return file_proto_primary_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *PrimaryMessage) GetPayload() isPrimaryMessage_Payload {
@@ -206,7 +518,7 @@ type ReplicaMessage struct {
 
 func (x *ReplicaMessage) Reset() {
 	*x = ReplicaMessage{}
-	mi := &file_proto_primary_proto_msgTypes[2]
+	mi := &file_proto_primary_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -218,7 +530,7 @@ func (x *ReplicaMessage) String() string {
 func (*ReplicaMessage) ProtoMessage() {}
 
 func (x *ReplicaMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_primary_proto_msgTypes[2]
+	mi := &file_proto_primary_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -231,7 +543,7 @@ func (x *ReplicaMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReplicaMessage.ProtoReflect.Descriptor instead.
 func (*ReplicaMessage) Descriptor() ([]byte, []int) {
-	return file_proto_primary_proto_rawDescGZIP(), []int{2}
+	return file_proto_primary_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ReplicaMessage) GetRevision() int64 {
@@ -252,7 +564,24 @@ var File_proto_primary_proto protoreflect.FileDescriptor
 
 const file_proto_primary_proto_rawDesc = "" +
 	"\n" +
-	"\x13proto/primary.proto\x12\x05netsy\x1a\x1bgoogle/protobuf/empty.proto\x1a\x12proto/record.proto\x1a\x11proto/state.proto\"i\n" +
+	"\x13proto/primary.proto\x12\x05netsy\x1a\x1bgoogle/protobuf/empty.proto\x1a\x12proto/record.proto\x1a\x11proto/state.proto\"\x9e\x01\n" +
+	"\x13RegisterNodeRequest\x12\x17\n" +
+	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x128\n" +
+	"\x18client_advertise_address\x18\x02 \x01(\tR\x16clientAdvertiseAddress\x124\n" +
+	"\x16peer_advertise_address\x18\x03 \x01(\tR\x14peerAdvertiseAddress\"m\n" +
+	"\x14RegisterNodeResponse\x12\x1b\n" +
+	"\tmember_id\x18\x01 \x01(\x04R\bmemberId\x128\n" +
+	"\rcluster_state\x18\x02 \x01(\v2\x13.netsy.ClusterStateR\fclusterState\"0\n" +
+	"\x15DeregisterNodeRequest\x12\x17\n" +
+	"\anode_id\x18\x01 \x01(\tR\x06nodeId\"\x16\n" +
+	"\x14GetMemberListRequest\"E\n" +
+	"\x15GetMemberListResponse\x12,\n" +
+	"\amembers\x18\x01 \x03(\v2\x12.netsy.MemberEntryR\amembers\"\xb3\x01\n" +
+	"\vMemberEntry\x12\x17\n" +
+	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12\x1b\n" +
+	"\tmember_id\x18\x02 \x01(\x04R\bmemberId\x128\n" +
+	"\x18client_advertise_address\x18\x03 \x01(\tR\x16clientAdvertiseAddress\x124\n" +
+	"\x16peer_advertise_address\x18\x04 \x01(\tR\x14peerAdvertiseAddress\"i\n" +
 	"\aInitial\x12-\n" +
 	"\x12committed_revision\x18\x01 \x01(\x03R\x11committedRevision\x12/\n" +
 	"\x13compaction_revision\x18\x02 \x01(\x03R\x12compactionRevision\"\xa6\x01\n" +
@@ -264,8 +593,12 @@ const file_proto_primary_proto_rawDesc = "" +
 	"\apayload\"\\\n" +
 	"\x0eReplicaMessage\x12\x1a\n" +
 	"\brevision\x18\x01 \x01(\x03R\brevision\x12.\n" +
-	"\theartbeat\x18\x02 \x01(\v2\x10.netsy.NodeStateR\theartbeat2\x80\x01\n" +
-	"\aPrimary\x12:\n" +
+	"\theartbeat\x18\x02 \x01(\v2\x10.netsy.NodeStateR\theartbeat2\x9d\x03\n" +
+	"\aPrimary\x12G\n" +
+	"\fRegisterNode\x12\x1a.netsy.RegisterNodeRequest\x1a\x1b.netsy.RegisterNodeResponse\x12F\n" +
+	"\x0eDeregisterNode\x12\x1c.netsy.DeregisterNodeRequest\x1a\x16.google.protobuf.Empty\x12>\n" +
+	"\x0fGetClusterState\x12\x16.google.protobuf.Empty\x1a\x13.netsy.ClusterState\x12J\n" +
+	"\rGetMemberList\x12\x1b.netsy.GetMemberListRequest\x1a\x1c.netsy.GetMemberListResponse\x12:\n" +
 	"\x06Follow\x12\x15.netsy.ReplicaMessage\x1a\x15.netsy.PrimaryMessage(\x010\x01\x129\n" +
 	"\rSendHeartbeat\x12\x10.netsy.NodeState\x1a\x16.google.protobuf.EmptyB.Z,github.com/netsy-dev/netsy/v2/internal/protob\x06proto3"
 
@@ -281,28 +614,45 @@ func file_proto_primary_proto_rawDescGZIP() []byte {
 	return file_proto_primary_proto_rawDescData
 }
 
-var file_proto_primary_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
+var file_proto_primary_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
 var file_proto_primary_proto_goTypes = []any{
-	(*Initial)(nil),        // 0: netsy.Initial
-	(*PrimaryMessage)(nil), // 1: netsy.PrimaryMessage
-	(*ReplicaMessage)(nil), // 2: netsy.ReplicaMessage
-	(*Record)(nil),         // 3: netsy.Record
-	(*NodeState)(nil),      // 4: netsy.NodeState
-	(*emptypb.Empty)(nil),  // 5: google.protobuf.Empty
+	(*RegisterNodeRequest)(nil),   // 0: netsy.RegisterNodeRequest
+	(*RegisterNodeResponse)(nil),  // 1: netsy.RegisterNodeResponse
+	(*DeregisterNodeRequest)(nil), // 2: netsy.DeregisterNodeRequest
+	(*GetMemberListRequest)(nil),  // 3: netsy.GetMemberListRequest
+	(*GetMemberListResponse)(nil), // 4: netsy.GetMemberListResponse
+	(*MemberEntry)(nil),           // 5: netsy.MemberEntry
+	(*Initial)(nil),               // 6: netsy.Initial
+	(*PrimaryMessage)(nil),        // 7: netsy.PrimaryMessage
+	(*ReplicaMessage)(nil),        // 8: netsy.ReplicaMessage
+	(*ClusterState)(nil),          // 9: netsy.ClusterState
+	(*Record)(nil),                // 10: netsy.Record
+	(*NodeState)(nil),             // 11: netsy.NodeState
+	(*emptypb.Empty)(nil),         // 12: google.protobuf.Empty
 }
 var file_proto_primary_proto_depIdxs = []int32{
-	0, // 0: netsy.PrimaryMessage.initial:type_name -> netsy.Initial
-	3, // 1: netsy.PrimaryMessage.record:type_name -> netsy.Record
-	4, // 2: netsy.ReplicaMessage.heartbeat:type_name -> netsy.NodeState
-	2, // 3: netsy.Primary.Follow:input_type -> netsy.ReplicaMessage
-	4, // 4: netsy.Primary.SendHeartbeat:input_type -> netsy.NodeState
-	1, // 5: netsy.Primary.Follow:output_type -> netsy.PrimaryMessage
-	5, // 6: netsy.Primary.SendHeartbeat:output_type -> google.protobuf.Empty
-	5, // [5:7] is the sub-list for method output_type
-	3, // [3:5] is the sub-list for method input_type
-	3, // [3:3] is the sub-list for extension type_name
-	3, // [3:3] is the sub-list for extension extendee
-	0, // [0:3] is the sub-list for field type_name
+	9,  // 0: netsy.RegisterNodeResponse.cluster_state:type_name -> netsy.ClusterState
+	5,  // 1: netsy.GetMemberListResponse.members:type_name -> netsy.MemberEntry
+	6,  // 2: netsy.PrimaryMessage.initial:type_name -> netsy.Initial
+	10, // 3: netsy.PrimaryMessage.record:type_name -> netsy.Record
+	11, // 4: netsy.ReplicaMessage.heartbeat:type_name -> netsy.NodeState
+	0,  // 5: netsy.Primary.RegisterNode:input_type -> netsy.RegisterNodeRequest
+	2,  // 6: netsy.Primary.DeregisterNode:input_type -> netsy.DeregisterNodeRequest
+	12, // 7: netsy.Primary.GetClusterState:input_type -> google.protobuf.Empty
+	3,  // 8: netsy.Primary.GetMemberList:input_type -> netsy.GetMemberListRequest
+	8,  // 9: netsy.Primary.Follow:input_type -> netsy.ReplicaMessage
+	11, // 10: netsy.Primary.SendHeartbeat:input_type -> netsy.NodeState
+	1,  // 11: netsy.Primary.RegisterNode:output_type -> netsy.RegisterNodeResponse
+	12, // 12: netsy.Primary.DeregisterNode:output_type -> google.protobuf.Empty
+	9,  // 13: netsy.Primary.GetClusterState:output_type -> netsy.ClusterState
+	4,  // 14: netsy.Primary.GetMemberList:output_type -> netsy.GetMemberListResponse
+	7,  // 15: netsy.Primary.Follow:output_type -> netsy.PrimaryMessage
+	12, // 16: netsy.Primary.SendHeartbeat:output_type -> google.protobuf.Empty
+	11, // [11:17] is the sub-list for method output_type
+	5,  // [5:11] is the sub-list for method input_type
+	5,  // [5:5] is the sub-list for extension type_name
+	5,  // [5:5] is the sub-list for extension extendee
+	0,  // [0:5] is the sub-list for field type_name
 }
 
 func init() { file_proto_primary_proto_init() }
@@ -312,7 +662,7 @@ func file_proto_primary_proto_init() {
 	}
 	file_proto_record_proto_init()
 	file_proto_state_proto_init()
-	file_proto_primary_proto_msgTypes[1].OneofWrappers = []any{
+	file_proto_primary_proto_msgTypes[7].OneofWrappers = []any{
 		(*PrimaryMessage_Initial)(nil),
 		(*PrimaryMessage_Record)(nil),
 		(*PrimaryMessage_Commit)(nil),
@@ -324,7 +674,7 @@ func file_proto_primary_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_primary_proto_rawDesc), len(file_proto_primary_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   3,
+			NumMessages:   9,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

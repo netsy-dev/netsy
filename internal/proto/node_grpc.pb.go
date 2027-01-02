@@ -24,6 +24,7 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
+	Node_SendHandoverNotice_FullMethodName   = "/netsy.Node/SendHandoverNotice"
 	Node_PushClusterState_FullMethodName     = "/netsy.Node/PushClusterState"
 	Node_GetNodeState_FullMethodName         = "/netsy.Node/GetNodeState"
 	Node_GetMinWatchRevision_FullMethodName  = "/netsy.Node/GetMinWatchRevision"
@@ -34,9 +35,10 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// Node service — hosted by every Node, called by the Elector and Primary
-// for cluster state pushes, node state queries, and compaction coordination.
+// Every Node hosts this service. The Primary uses it to check Revisions,
+// push Cluster State, coordinate compaction and notify its preferred successor.
 type NodeClient interface {
+	SendHandoverNotice(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	PushClusterState(ctx context.Context, in *ClusterState, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	GetNodeState(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*NodeState, error)
 	GetMinWatchRevision(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*MinWatchRevisionResponse, error)
@@ -49,6 +51,16 @@ type nodeClient struct {
 
 func NewNodeClient(cc grpc.ClientConnInterface) NodeClient {
 	return &nodeClient{cc}
+}
+
+func (c *nodeClient) SendHandoverNotice(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(emptypb.Empty)
+	err := c.cc.Invoke(ctx, Node_SendHandoverNotice_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (c *nodeClient) PushClusterState(ctx context.Context, in *ClusterState, opts ...grpc.CallOption) (*emptypb.Empty, error) {
@@ -95,9 +107,10 @@ func (c *nodeClient) SendCompactionNotice(ctx context.Context, in *CompactionNot
 // All implementations must embed UnimplementedNodeServer
 // for forward compatibility.
 //
-// Node service — hosted by every Node, called by the Elector and Primary
-// for cluster state pushes, node state queries, and compaction coordination.
+// Every Node hosts this service. The Primary uses it to check Revisions,
+// push Cluster State, coordinate compaction and notify its preferred successor.
 type NodeServer interface {
+	SendHandoverNotice(context.Context, *emptypb.Empty) (*emptypb.Empty, error)
 	PushClusterState(context.Context, *ClusterState) (*emptypb.Empty, error)
 	GetNodeState(context.Context, *emptypb.Empty) (*NodeState, error)
 	GetMinWatchRevision(context.Context, *emptypb.Empty) (*MinWatchRevisionResponse, error)
@@ -112,6 +125,9 @@ type NodeServer interface {
 // pointer dereference when methods are called.
 type UnimplementedNodeServer struct{}
 
+func (UnimplementedNodeServer) SendHandoverNotice(context.Context, *emptypb.Empty) (*emptypb.Empty, error) {
+	return nil, status.Error(codes.Unimplemented, "method SendHandoverNotice not implemented")
+}
 func (UnimplementedNodeServer) PushClusterState(context.Context, *ClusterState) (*emptypb.Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method PushClusterState not implemented")
 }
@@ -143,6 +159,24 @@ func RegisterNodeServer(s grpc.ServiceRegistrar, srv NodeServer) {
 		t.testEmbeddedByValue()
 	}
 	s.RegisterService(&Node_ServiceDesc, srv)
+}
+
+func _Node_SendHandoverNotice_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(emptypb.Empty)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(NodeServer).SendHandoverNotice(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Node_SendHandoverNotice_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(NodeServer).SendHandoverNotice(ctx, req.(*emptypb.Empty))
+	}
+	return interceptor(ctx, in, info, handler)
 }
 
 func _Node_PushClusterState_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
@@ -224,6 +258,10 @@ var Node_ServiceDesc = grpc.ServiceDesc{
 	ServiceName: "netsy.Node",
 	HandlerType: (*NodeServer)(nil),
 	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "SendHandoverNotice",
+			Handler:    _Node_SendHandoverNotice_Handler,
+		},
 		{
 			MethodName: "PushClusterState",
 			Handler:    _Node_PushClusterState_Handler,

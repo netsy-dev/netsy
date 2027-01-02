@@ -1,36 +1,28 @@
 ---
 title: "Cluster State Bootstrap"
 weight: 35
-description: "Seeding a new Netsy cluster from an operator-provided bootstrap.netsy snapshot"
+description: "Starting a new Cluster from a bootstrap.netsy snapshot"
 ---
 
 # Cluster State Bootstrap
 
-Netsy can initialise a brand-new cluster from a fixed object storage file:
-
-```text
-bootstrap.netsy
-```
-
-This file is an operator-provided Netsy snapshot file. It is only used for initialising the state of a previously uninitialised Netsy cluster.
+To start a new Cluster with existing data, put a Netsy snapshot named `bootstrap.netsy` in object storage before starting the first Node.
 
 ## When Netsy Uses It
 
-Netsy only considers `bootstrap.netsy` when the Elector cannot find `members.json` in object storage. That is the existing marker for an uninitialised cluster.
-
-If `members.json` already exists, Netsy ignores `bootstrap.netsy`.
+The Primary looks for `bootstrap.netsy` only if `members.json` is missing. Once `members.json` exists, the Cluster is initialised and Netsy ignores `bootstrap.netsy`.
 
 ## Promotion Before Cluster Initialisation
 
-`bootstrap.netsy` is not imported directly into a node's local SQLite database. During first Elector bootstrap, Netsy:
+Before any Node imports the snapshot into SQLite, the first Primary:
 
 1. reads `bootstrap.netsy` if present;
 2. validates it as a `KIND_SNAPSHOT` Netsy data file;
-3. verifies every record and the file footer CRCs;
-4. requires records to be contiguous from revision `1` through the file's last revision;
-5. requires the record at revision `1` to be Netsy's internal `_netsy` initial record;
+3. checks the CRCs for each Record and the file footer;
+4. checks that Revisions start at `1` and have no gaps;
+5. checks that Revision `1` contains Netsy's internal `_netsy` Record;
 6. refuses to continue if normal durable history already exists under `chunks/` or under a different `snapshots/<revision>.netsy` key;
-7. creates the normal durable snapshot key using the last revision from the bootstrap snapshot:
+7. saves the snapshot under its last Revision:
 
    ```text
    snapshots/<zero-padded-last-revision>.netsy
@@ -38,18 +30,16 @@ If `members.json` already exists, Netsy ignores `bootstrap.netsy`.
 
 8. only after that snapshot exists, writes `members.json`.
 
-After `members.json` exists, normal node bootstrap discovers the promoted snapshot through the standard `snapshots/` path and imports it like any other Netsy-created snapshot.
+Only the Primary reads `bootstrap.netsy`. During [startup](loading-startup.md), both the Primary and Replicas load the latest snapshot from `snapshots/` into SQLite and replay any subsequent Chunks.
 
-This happens in the Elector bootstrap path, rather than Primary startup, because `members.json` is the durable cluster-initialisation marker and the first Primary is not elected until Elector bootstrap has completed. This gives crash-safe behaviour:
+The `Starting` Primary completes bootstrap before the [Revision audit](leader-election.md#revision-audit-and-handoff) and preflight. If the Primary crashes during startup, what happens next depends on which files it wrote:
 
-- crash before promotion: no `members.json`; the next Elector retries from `bootstrap.netsy`;
-- crash after promotion but before `members.json`: no `members.json`; the next Elector retries promotion idempotently if the promoted snapshot has identical contents;
-- crash after `members.json`: the cluster is initialised; future starts ignore `bootstrap.netsy` and use normal `snapshots/` and `chunks/` loading.
+- If it hadn't saved the snapshot yet, the next Primary starts again from `bootstrap.netsy`.
+- If it saved the snapshot but hadn't written `members.json`, the next Primary reuses the snapshot only if it matches `bootstrap.netsy` exactly.
+- If it wrote `members.json`, the Cluster is initialised. Netsy ignores `bootstrap.netsy` and loads `snapshots/` and `chunks/` as usual.
 
-## Operator Contract
+## Where to Put the Bootstrap Snapshot
 
-Place `bootstrap.netsy` in object storage before starting a brand-new cluster. Netsy only reads it while `members.json` is absent; after `members.json` exists, `bootstrap.netsy` is ignored.
+Before starting the first Node, upload `bootstrap.netsy` to the root of the new Cluster's bucket or under its configured `storage.key_prefix`. For example, if the prefix is `my-cluster/`, upload it as `my-cluster/bootstrap.netsy`.
 
-Use it only in an otherwise empty Netsy object storage namespace. Do not place it alongside existing `members.json`, `chunks/`, or normal `snapshots/` history. If `bootstrap.netsy` is present during first-cluster bootstrap (while `members.json` does not exist) and conflicting durable history exists, Netsy fails loudly rather than merging histories.
-
-The `bootstrap.netsy` file must be a valid Netsy snapshot data file with contiguous revisions starting at `1`, and revision `1` must be the internal `_netsy` initial record.
+Choose a location with no existing Netsy data. If `members.json` already exists, Netsy ignores `bootstrap.netsy`. If `members.json` is missing but Netsy finds Chunks or a conflicting snapshot, it refuses to import the file.

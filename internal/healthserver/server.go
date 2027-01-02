@@ -29,11 +29,12 @@ type Database interface {
 // Server serves etcd's /health, /livez and /readyz HTTP endpoints, with
 // the same checks, query parameters and responses as etcd.
 type Server struct {
-	logger   *slog.Logger
-	state    *nodestate.State
-	db       atomic.Pointer[Database]
-	server   *http.Server
-	listener net.Listener
+	logger       *slog.Logger
+	state        *nodestate.State
+	db           atomic.Pointer[Database]
+	replicaReady atomic.Pointer[func() bool]
+	server       *http.Server
+	listener     net.Listener
 }
 
 // check is one named /livez or /readyz check. It returns nil if it passes.
@@ -80,6 +81,11 @@ func (s *Server) SetDatabase(db Database) {
 	s.db.Store(&db)
 }
 
+// SetReplicaReady installs the current-term catch-up check before bootstrap.
+func (s *Server) SetReplicaReady(ready func() bool) {
+	s.replicaReady.Store(&ready)
+}
+
 // Start serves HTTP requests in a new goroutine.
 func (s *Server) Start() {
 	go func() {
@@ -120,10 +126,20 @@ func (s *Server) serializableRead() error {
 // equivalent of etcd having no leader: it can't take writes, and this
 // Node may be missing writes buffered on the lost Primary.
 func (s *Server) linearizableRead() error {
-	if s.state.ClusterState().Primary.NodeID == "" {
+	if cs := s.state.ClusterState(); cs.Primary.NodeID == "" || cs.PrimaryState != nodestate.PrimaryActive {
 		return errors.New("no primary")
 	}
-	return nil
+	switch s.state.Primary() {
+	case nodestate.PrimaryActive:
+		return nil
+	case nodestate.PrimaryReplica:
+		if ready := s.replicaReady.Load(); ready != nil && (*ready)() {
+			return nil
+		}
+		return errors.New("replica has not caught up")
+	default:
+		return errors.New("no primary")
+	}
 }
 
 // health is etcd's /health response body.

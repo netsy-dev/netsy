@@ -40,6 +40,7 @@ func newTestFollower(t *testing.T) (*Follower, localdb.Database, *nodestate.Stat
 	t.Helper()
 
 	state := nodestate.New(slog.Default())
+	state.SetClusterState(nodestate.ClusterState{Primary: nodestate.NodeInfo{NodeID: "p"}, PrimaryTerm: 1, PrimaryState: nodestate.PrimaryActive})
 	if err := state.SetHealth(nodestate.HealthHealthy); err != nil {
 		t.Fatalf("SetHealth(Healthy) error = %v", err)
 	}
@@ -54,14 +55,14 @@ func newTestFollower(t *testing.T) (*Follower, localdb.Database, *nodestate.Stat
 	return follower, db, state
 }
 
-// replayStream feeds a fixed sequence of Primary messages to a follower.
-type replayStream struct {
+// catchUpStream feeds a fixed sequence of Primary messages to a follower.
+type catchUpStream struct {
 	proto.Primary_FollowClient
 	messages []*proto.PrimaryMessage
 }
 
 // Recv returns the next message, or io.EOF when none remain.
-func (s *replayStream) Recv() (*proto.PrimaryMessage, error) {
+func (s *catchUpStream) Recv() (*proto.PrimaryMessage, error) {
 	if len(s.messages) == 0 {
 		return nil, io.EOF
 	}
@@ -70,8 +71,8 @@ func (s *replayStream) Recv() (*proto.PrimaryMessage, error) {
 	return msg, nil
 }
 
-// TestReplayPublishesOnlyConfirmedPrefix checks that neither a tentative row nor a missing record advances reads.
-func TestReplayPublishesOnlyConfirmedPrefix(t *testing.T) {
+// TestCatchUpPublishesOnlyConfirmedPrefix checks that neither a tentative row nor a missing record advances reads.
+func TestCatchUpPublishesOnlyConfirmedPrefix(t *testing.T) {
 	follower, db, state := newTestFollower(t)
 	record := func(value string) *proto.Record {
 		return &proto.Record{Revision: 1, Key: []byte("key"), Value: []byte(value)}
@@ -79,31 +80,31 @@ func TestReplayPublishesOnlyConfirmedPrefix(t *testing.T) {
 	if _, err := db.ReplicateRecord(record("rolled back")); err != nil {
 		t.Fatal(err)
 	}
-	initial := &proto.PrimaryMessage{Payload: &proto.PrimaryMessage_Initial{Initial: &proto.Initial{CommittedRevision: 1}}}
-	stream := &replayStream{messages: []*proto.PrimaryMessage{initial}}
-	if err := follower.processStream(stream); err == nil || state.Committed() != 0 {
-		t.Fatal("trusted a tentative row without replay")
+	caughtUp := &proto.PrimaryMessage{Payload: &proto.PrimaryMessage_Initial{Initial: &proto.Initial{CommittedRevision: 1}}}
+	stream := &catchUpStream{messages: []*proto.PrimaryMessage{caughtUp}}
+	if err := follower.processStream(t.Context(), stream, state.ClusterState()); err == nil || state.Committed() != 0 {
+		t.Fatal("trusted a tentative row without confirmation from the Primary")
 	}
-	stream.messages = []*proto.PrimaryMessage{{Payload: &proto.PrimaryMessage_Record{Record: record("committed")}}, initial, {Payload: &proto.PrimaryMessage_Commit{Commit: 2}}}
-	if err := follower.processStream(stream); err == nil || state.Committed() != 1 {
+	stream.messages = []*proto.PrimaryMessage{{Payload: &proto.PrimaryMessage_Record{Record: record("committed")}}, caughtUp, {Payload: &proto.PrimaryMessage_Commit{Commit: 2}}}
+	if err := follower.processStream(t.Context(), stream, state.ClusterState()); err == nil || state.Committed() != 1 {
 		t.Fatal("advanced past missing live record")
 	}
 	if got, err := db.FindRecordByRev(1); err != nil || string(got.Value) != "committed" {
-		t.Fatalf("replayed record: %v, %v", got, err)
+		t.Fatalf("record after catch-up: %v, %v", got, err)
 	}
 }
 
-// TestReplayResumesAfterEviction checks that a stream evicted mid-replay keeps
-// the records it delivered, so the next stream replays only the rest.
-func TestReplayResumesAfterEviction(t *testing.T) {
+// TestCatchUpResumesAfterEviction checks that the Replica keeps confirmed Records
+// when a stream ends during catch-up, so the next stream sends only the rest.
+func TestCatchUpResumesAfterEviction(t *testing.T) {
 	follower, _, state := newTestFollower(t)
 	record := func(rev int64) *proto.PrimaryMessage {
 		return &proto.PrimaryMessage{Payload: &proto.PrimaryMessage_Record{Record: &proto.Record{Revision: rev, Key: []byte(fmt.Sprintf("key-%d", rev)), Created: true, Value: []byte("value")}}}
 	}
-	initial := &proto.PrimaryMessage{Payload: &proto.PrimaryMessage_Initial{Initial: &proto.Initial{CommittedRevision: 3}}}
+	caughtUp := &proto.PrimaryMessage{Payload: &proto.PrimaryMessage_Initial{Initial: &proto.Initial{CommittedRevision: 3}}}
 
 	// The Primary evicts the stream before sending revision 3 and Initial.
-	if err := follower.processStream(&replayStream{messages: []*proto.PrimaryMessage{record(1), record(2)}}); err != nil {
+	if err := follower.processStream(t.Context(), &catchUpStream{messages: []*proto.PrimaryMessage{record(1), record(2)}}, state.ClusterState()); err != nil {
 		t.Fatal(err)
 	}
 	if state.Committed() != 2 {
@@ -111,10 +112,32 @@ func TestReplayResumesAfterEviction(t *testing.T) {
 	}
 
 	// The next stream resumes after revision 2.
-	if err := follower.processStream(&replayStream{messages: []*proto.PrimaryMessage{record(3), initial}}); err != nil {
+	if err := follower.processStream(t.Context(), &catchUpStream{messages: []*proto.PrimaryMessage{record(3), caughtUp}}, state.ClusterState()); err != nil {
 		t.Fatal(err)
 	}
 	if state.Committed() != 3 || !follower.CaughtUp() {
 		t.Fatalf("Committed() = %d, CaughtUp() = %v; want 3, true", state.Committed(), follower.CaughtUp())
+	}
+	old := state.ClusterState()
+	next := old
+	next.PrimaryTerm++
+	state.SetClusterState(next)
+	if follower.CaughtUp() {
+		t.Fatal("old Follow stream counted as ready in a new term")
+	}
+	if err := follower.processStream(t.Context(), &catchUpStream{messages: []*proto.PrimaryMessage{record(4)}}, old); err == nil || state.Committed() != 3 {
+		t.Fatal("catch-up from superseded term advanced committed revision")
+	}
+}
+
+// TestFollowWaitsForActivePrimary checks that a Replica skips a Starting Primary.
+func TestFollowWaitsForActivePrimary(t *testing.T) {
+	f, _, state := newTestFollower(t)
+	cs := state.ClusterState()
+	cs.PrimaryTerm++
+	cs.PrimaryState = nodestate.PrimaryStarting
+	state.SetClusterState(cs)
+	if err := f.connectAndFollow(t.Context()); err != nil || f.CaughtUp() {
+		t.Fatalf("unready Primary: err=%v, caught up=%t", err, f.CaughtUp())
 	}
 }

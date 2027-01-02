@@ -94,7 +94,7 @@ func TestReceiptCollectorCompletesOnThreshold(t *testing.T) {
 		t.Fatal("should be complete with 2 receipts")
 	}
 
-	ok := c.wait(time.Millisecond)
+	ok := c.wait(t.Context(), time.Millisecond)
 	if !ok {
 		t.Fatal("wait should return true when quorum met")
 	}
@@ -121,7 +121,7 @@ func TestReceiptCollectorTimeout(t *testing.T) {
 	c := newReceiptCollector(42, 2)
 
 	c.collectReceipt("node-a")
-	ok := c.wait(10 * time.Millisecond)
+	ok := c.wait(t.Context(), 10*time.Millisecond)
 	if ok {
 		t.Fatal("wait should return false on timeout")
 	}

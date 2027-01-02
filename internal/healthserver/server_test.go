@@ -21,10 +21,12 @@ func (f fakeDB) LatestRevision() (int64, error) { return 0, f.err }
 
 // node describes the Node state a request is answered from.
 type node struct {
-	degraded  bool
-	noPrimary bool
-	noDB      bool
-	dbErr     error
+	degraded   bool
+	noPrimary  bool
+	starting   bool
+	catchingUp bool
+	noDB       bool
+	dbErr      error
 }
 
 // TestEndpoints checks each endpoint's status and body against etcd's for
@@ -58,6 +60,8 @@ func TestEndpoints(t *testing.T) {
 
 		// /readyz: every check, each also on its own path.
 		{"readyz ok", node{}, "GET", "/readyz", 200, "ok\n", false},
+		{"readyz during catch-up", node{catchingUp: true}, "GET", "/readyz", 503, "[-]linearizable_read failed: replica has not caught up\n", true},
+		{"readyz during audit", node{starting: true}, "GET", "/readyz", 503, "[-]linearizable_read failed: no primary\n", true},
 		{"readyz verbose", node{}, "GET", "/readyz?verbose", 200, "[+]data_corruption ok\n[+]serializable_read ok\n[+]linearizable_read ok\n[+]non_learner ok\nok\n", false},
 		{"readyz no primary", node{noPrimary: true}, "GET", "/readyz", 503, "[-]linearizable_read failed: no primary\n", true},
 		{"readyz excluded check", node{noPrimary: true}, "GET", "/readyz?exclude=linearizable_read", 200, "ok\n", false},
@@ -92,13 +96,18 @@ func newTestServer(t *testing.T, n node) *Server {
 		_ = state.SetHealth(nodestate.HealthHealthy)
 	}
 	if !n.noPrimary {
-		state.SetClusterState(nodestate.ClusterState{Primary: nodestate.NodeInfo{NodeID: "node-1"}})
+		role := nodestate.PrimaryActive
+		if n.starting {
+			role = nodestate.PrimaryStarting
+		}
+		state.SetClusterState(nodestate.ClusterState{Primary: nodestate.NodeInfo{NodeID: "node-1"}, PrimaryState: role})
 	}
 	s, err := New(slog.Default(), "127.0.0.1:0", state, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.listener.Close() })
+	s.SetReplicaReady(func() bool { return !n.catchingUp })
 	if !n.noDB {
 		s.SetDatabase(fakeDB{err: n.dbErr})
 	}

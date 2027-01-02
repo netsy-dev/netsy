@@ -35,29 +35,6 @@ func HealthToProto(h HealthState) proto.HealthState {
 	}
 }
 
-// ElectorFromProto converts a proto ElectorState enum to the internal
-// ElectorState value.
-func ElectorFromProto(e proto.ElectorState) ElectorState {
-	switch e {
-	case proto.ElectorState_ELECTOR_LEADER:
-		return ElectorLeader
-	default:
-		return ElectorFollower
-	}
-}
-
-// ElectorToProto converts an internal ElectorState to the proto enum.
-func ElectorToProto(e ElectorState) proto.ElectorState {
-	switch e {
-	case ElectorLeader:
-		return proto.ElectorState_ELECTOR_LEADER
-	case ElectorFollower:
-		return proto.ElectorState_ELECTOR_FOLLOWER
-	default:
-		return proto.ElectorState_ELECTOR_UNKNOWN
-	}
-}
-
 // PrimaryFromProto converts a proto PrimaryState enum to the internal
 // PrimaryState value.
 func PrimaryFromProto(p proto.PrimaryState) PrimaryState {
@@ -68,8 +45,10 @@ func PrimaryFromProto(p proto.PrimaryState) PrimaryState {
 		return PrimaryActive
 	case proto.PrimaryState_PRIMARY_DRAINING:
 		return PrimaryDraining
-	default:
+	case proto.PrimaryState_PRIMARY_REPLICA:
 		return PrimaryReplica
+	default:
+		return ""
 	}
 }
 
@@ -89,19 +68,13 @@ func PrimaryToProto(p PrimaryState) proto.PrimaryState {
 	}
 }
 
-// ClusterStateToProto converts an internal ClusterState to a proto
-// ClusterState message. The Elector is always set; the Primary is only
-// set when its NodeID is non-empty.
+// ClusterStateToProto converts the local Cluster State to a protobuf message.
+// It omits the Primary when its Node ID is empty.
 func ClusterStateToProto(cs ClusterState) *proto.ClusterState {
 	result := &proto.ClusterState{
-		Elector: &proto.NodeInfo{
-			NodeId:               cs.Elector.NodeID,
-			MemberId:             cs.Elector.MemberID,
-			PeerAdvertiseAddress: cs.Elector.PeerAdvertiseAddr,
-		},
-		ElectorTerm: cs.ElectorTerm,
-		PrimaryTerm: cs.PrimaryTerm,
-		NodeCount:   int32(cs.NodeCount),
+		PrimaryState: PrimaryToProto(cs.PrimaryState),
+		PrimaryTerm:  cs.PrimaryTerm,
+		NodeCount:    int32(cs.NodeCount),
 	}
 	if cs.Primary.NodeID != "" {
 		result.Primary = &proto.NodeInfo{
@@ -113,19 +86,13 @@ func ClusterStateToProto(cs ClusterState) *proto.ClusterState {
 	return result
 }
 
-// ClusterStateFromProto converts a proto ClusterState message to the
-// internal ClusterState type. The Elector is always read; the Primary
-// is only read when non-nil.
+// ClusterStateFromProto converts a protobuf message to the local ClusterState
+// type. It leaves the Primary empty if the message doesn't specify one.
 func ClusterStateFromProto(cs *proto.ClusterState) ClusterState {
 	result := ClusterState{
-		Elector: NodeInfo{
-			NodeID:            cs.GetElector().GetNodeId(),
-			MemberID:          cs.GetElector().GetMemberId(),
-			PeerAdvertiseAddr: cs.GetElector().GetPeerAdvertiseAddress(),
-		},
-		ElectorTerm: cs.GetElectorTerm(),
-		PrimaryTerm: cs.GetPrimaryTerm(),
-		NodeCount:   int(cs.GetNodeCount()),
+		PrimaryState: PrimaryFromProto(cs.GetPrimaryState()),
+		PrimaryTerm:  cs.GetPrimaryTerm(),
+		NodeCount:    int(cs.GetNodeCount()),
 	}
 	if cs.GetPrimary() != nil {
 		result.Primary = NodeInfo{

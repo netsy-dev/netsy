@@ -8,21 +8,12 @@ package netsy;
 
 option go_package = "github.com/netsy-dev/netsy/v2/internal/proto";
 
-// Shared enums and messages used across Elector, Node, and Primary services.
-
 // HealthState represents the health of a Node.
 enum HealthState {
   HEALTH_UNKNOWN = 0;
   HEALTH_LOADING = 1;
   HEALTH_HEALTHY = 2;
   HEALTH_DEGRADED = 3;
-}
-
-// ElectorState represents whether a Node is the cluster Elector.
-enum ElectorState {
-  ELECTOR_UNKNOWN = 0;
-  ELECTOR_FOLLOWER = 1;
-  ELECTOR_LEADER = 2;
 }
 
 // PrimaryState represents a Node's role relative to the Primary.
@@ -34,12 +25,12 @@ enum PrimaryState {
   PRIMARY_DRAINING = 4;
 }
 
-// NodeState is the full state triple carried in Heartbeats and Receipts,
-// and returned by GetNodeState during election.
+// NodeState describes a Node's health, role and latest Revision. Replicas
+// send it in Heartbeats and Receipts. GetNodeState returns it during elections.
 message NodeState {
   string node_id = 1;
   HealthState health_state = 2;
-  ElectorState elector_state = 3;
+  reserved 3;
   PrimaryState primary_state = 4;
   int64 latest_revision = 5;
   int64 start_time = 6; // used during election tiebreaker
@@ -52,14 +43,14 @@ message NodeInfo {
   string peer_advertise_address = 3;
 }
 
-// ClusterState holds the current Elector and Primary as seen by the cluster.
-// Pushed to every Node by the Elector whenever either role changes.
+// ClusterState identifies the Primary and its role in the Cluster.
+// The Primary pushes it to registered Nodes when it starts and becomes Active.
 message ClusterState {
-  NodeInfo elector = 1;
+  reserved 1, 4;
   NodeInfo primary = 2; // empty if no Primary elected
   int32 node_count = 3; // total registered Nodes for quorum calculation
-  // s3lect leadership term of the Elector. Nodes reject pushes with a lower
-  // term than they have seen. 0 if the Elector doesn't send one.
-  uint64 elector_term = 4;
+  // Nodes reject updates from an older s3lect term, even if the same Node
+  // becomes Primary again.
   uint64 primary_term = 5;
+  PrimaryState primary_state = 6;
 }

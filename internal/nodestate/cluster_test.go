@@ -9,73 +9,36 @@ import (
 )
 
 func TestClusterStateInitiallyEmpty(t *testing.T) {
-	s := newTestState()
-	cs := s.ClusterState()
-	if cs.Elector.NodeID != "" {
-		t.Fatalf("expected empty elector node_id, got %q", cs.Elector.NodeID)
-	}
-	if cs.Primary.NodeID != "" {
-		t.Fatalf("expected empty primary node_id, got %q", cs.Primary.NodeID)
+	if got := newTestState().ClusterState(); got != (ClusterState{}) {
+		t.Fatalf("initial state = %+v, want empty", got)
 	}
 }
 
 func TestSetClusterState(t *testing.T) {
 	s := newTestState()
-	s.SetClusterState(ClusterState{
-		Elector: NodeInfo{NodeID: "node-a", MemberID: 1, PeerAdvertiseAddr: "10.0.0.1:2381"},
-		Primary: NodeInfo{NodeID: "node-b", MemberID: 2, PeerAdvertiseAddr: "10.0.0.2:2381"},
-	})
-
-	cs := s.ClusterState()
-	if cs.Elector.NodeID != "node-a" {
-		t.Fatalf("elector node_id = %q, want %q", cs.Elector.NodeID, "node-a")
+	cs := ClusterState{
+		Primary:     NodeInfo{NodeID: "node-b", MemberID: 2, PeerAdvertiseAddr: "10.0.0.2:2381"},
+		PrimaryTerm: 6, PrimaryState: PrimaryActive, NodeCount: 3,
 	}
-	if cs.Elector.MemberID != 1 {
-		t.Fatalf("elector member_id = %d, want %d", cs.Elector.MemberID, 1)
-	}
-	if cs.Primary.NodeID != "node-b" {
-		t.Fatalf("primary node_id = %q, want %q", cs.Primary.NodeID, "node-b")
+	s.SetClusterState(ClusterStateFromProto(ClusterStateToProto(cs)))
+	if got := s.ClusterState(); got != cs {
+		t.Fatalf("round trip = %+v, want %+v", got, cs)
 	}
 }
 
-func TestSetClusterElector(t *testing.T) {
+// TestSetClusterStateRejectsSupersededPrimary checks that delayed updates
+// cannot replace the Primary or move it back to Starting.
+func TestSetClusterStateRejectsSupersededPrimary(t *testing.T) {
 	s := newTestState()
-	s.SetClusterState(ClusterState{
-		Elector: NodeInfo{NodeID: "node-a", PeerAdvertiseAddr: "10.0.0.1:2381"},
-		Primary: NodeInfo{NodeID: "node-b", PeerAdvertiseAddr: "10.0.0.2:2381"},
-	})
-
-	s.SetClusterElector(NodeInfo{NodeID: "node-c", PeerAdvertiseAddr: "10.0.0.3:2381"}, 7)
-
-	cs := s.ClusterState()
-	if cs.Elector.NodeID != "node-c" {
-		t.Fatalf("elector node_id = %q, want %q", cs.Elector.NodeID, "node-c")
-	}
-	if cs.ElectorTerm != 7 {
-		t.Fatalf("elector term = %d, want 7", cs.ElectorTerm)
-	}
-	if cs.Primary.NodeID != "node-b" {
-		t.Fatalf("primary should be unchanged, got %q", cs.Primary.NodeID)
-	}
-}
-
-func TestSetClusterPrimary(t *testing.T) {
-	s := newTestState()
-	s.SetClusterState(ClusterState{
-		Elector: NodeInfo{NodeID: "node-a", PeerAdvertiseAddr: "10.0.0.1:2381"},
-		Primary: NodeInfo{NodeID: "node-b", PeerAdvertiseAddr: "10.0.0.2:2381"},
-	})
-
-	s.SetClusterPrimary(NodeInfo{NodeID: "node-c", MemberID: 3, PeerAdvertiseAddr: "10.0.0.3:2381"})
-
-	cs := s.ClusterState()
-	if cs.Primary.NodeID != "node-c" {
-		t.Fatalf("primary node_id = %q, want %q", cs.Primary.NodeID, "node-c")
-	}
-	if cs.Primary.MemberID != 3 {
-		t.Fatalf("primary member_id = %d, want %d", cs.Primary.MemberID, 3)
-	}
-	if cs.Elector.NodeID != "node-a" {
-		t.Fatalf("elector should be unchanged, got %q", cs.Elector.NodeID)
+	current := ClusterState{Primary: NodeInfo{NodeID: "a"}, PrimaryTerm: 7, PrimaryState: PrimaryActive, NodeCount: 3}
+	s.SetClusterState(current)
+	for _, stale := range []ClusterState{
+		{Primary: current.Primary, PrimaryTerm: 7, PrimaryState: PrimaryStarting},
+		{Primary: current.Primary, PrimaryTerm: 6, PrimaryState: PrimaryActive},
+		{Primary: NodeInfo{NodeID: "b"}, PrimaryTerm: 7, PrimaryState: PrimaryActive},
+	} {
+		if s.SetClusterState(stale) || s.ClusterState() != current {
+			t.Fatalf("accepted stale update %+v", stale)
+		}
 	}
 }

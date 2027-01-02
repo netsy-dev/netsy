@@ -10,23 +10,72 @@ import (
 	"testing"
 	"time"
 
+	"github.com/podplane/adapters/storage/memory"
+
+	"github.com/netsy-dev/netsy/v2/internal/config"
 	"github.com/netsy-dev/netsy/v2/internal/nodestate"
 	"github.com/netsy-dev/netsy/v2/internal/proto"
-	"github.com/podplane/adapters/storage/memory"
 )
 
 // newTestServer builds a Primary with a granted lease and no background services.
 func newTestServer(t *testing.T, state *nodestate.State, heartbeatInterval time.Duration, degradationCount int) *Server {
 	t.Helper()
 	return &Server{
+		config:            &config.Config{},
+		nodeMap:           newNodeMap(slog.Default()),
+		holdsTerm:         func(uint64) bool { return true },
 		writeLease:        heldLease(),
 		logger:            slog.Default(),
 		state:             state,
 		replicas:          NewReplicas(),
 		followStreams:     make(map[string]*followSession),
 		leaderTxnGate:     make(chan struct{}, 1),
-		heartbeatInterval: heartbeatInterval,
-		degradationCount:  degradationCount,
+		degradationWindow: heartbeatInterval * time.Duration(degradationCount),
+	}
+}
+
+// TestFailedFlushKeepsVoter protects writes that still depend on the Replica.
+func TestFailedFlushKeepsVoter(t *testing.T) {
+	store := &failingPutStore{err: context.DeadlineExceeded}
+	s := newChunkBufferTestServer(t, store)
+	s.nodeMap.Add(nodeEntry{NodeID: "replica"})
+	s.addFollowStream("replica")
+	if err := s.chunkBuffer.bufferRecord(t.Context(), testReplicatedRecord(42, nil)); err != nil {
+		t.Fatal(err)
+	}
+	err := s.changeMembership(t.Context(), "replica", func() error {
+		t.Fatal("changed membership after a failed flush")
+		return nil
+	})
+	if err == nil || len(s.replicas.All()) != 1 || len(s.chunkBuffer.records) != 1 {
+		t.Fatalf("failed flush: err=%v replicas=%v records=%d", err, s.replicas.All(), len(s.chunkBuffer.records))
+	}
+}
+
+// TestRemoveVoter flushes the old quorum's writes before dropping the stream.
+func TestRemoveVoter(t *testing.T) {
+	store := &memory.Bucket{}
+	s := newChunkBufferTestServer(t, store)
+	s.nodeMap.Add(nodeEntry{NodeID: "replica"})
+	session := s.addFollowStream("replica")
+	if err := s.chunkBuffer.bufferRecord(t.Context(), testReplicatedRecord(42, nil)); err != nil {
+		t.Fatal(err)
+	}
+	err := s.changeMembership(t.Context(), "replica", func() error {
+		chunks, err := store.List(t.Context(), "chunks/")
+		if err != nil || len(chunks.Objects) != 1 || chunks.NextPageToken != "" {
+			t.Fatalf("removed voter before flush: %v, %v", chunks, err)
+		}
+		s.nodeMap.Remove("replica")
+		return nil
+	})
+	if err != nil || len(s.replicas.All()) != 0 {
+		t.Fatalf("removal: err=%v replicas=%v", err, s.replicas.All())
+	}
+	select {
+	case <-session.done:
+	default:
+		t.Fatal("removed replica still has a Follow stream")
 	}
 }
 
@@ -54,6 +103,7 @@ func TestSendHeartbeatSuccess(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	srv.nodeMap.Add(nodeEntry{NodeID: "node-a"})
 	srv.replicas.Add("node-a")
 
 	_, err := srv.SendHeartbeat(context.Background(), &proto.NodeState{
@@ -78,8 +128,8 @@ func TestSendHeartbeatSuccess(t *testing.T) {
 	}
 }
 
-// TestSendHeartbeatNotRegistered rejects heartbeats from unknown replicas.
-func TestSendHeartbeatNotRegistered(t *testing.T) {
+// TestSendHeartbeatBeforeFollow updates membership without granting quorum eligibility.
+func TestSendHeartbeatBeforeFollow(t *testing.T) {
 	state := nodestate.New(slog.Default())
 	srv := newTestServer(t, state, 100*time.Millisecond, 2)
 
@@ -87,12 +137,14 @@ func TestSendHeartbeatNotRegistered(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	srv.nodeMap.Add(nodeEntry{NodeID: "node-a"})
 	_, err := srv.SendHeartbeat(context.Background(), &proto.NodeState{
-		NodeId:      "node-unknown",
+		NodeId:      "node-a",
 		HealthState: proto.HealthState_HEALTH_HEALTHY,
 	})
-	if err == nil {
-		t.Fatal("expected error for unknown replica")
+	entry, ok := srv.nodeMap.Get("node-a")
+	if err != nil || !ok || entry.HealthState != nodestate.HealthHealthy || len(srv.replicas.All()) != 0 {
+		t.Fatalf("pre-Follow heartbeat: entry=%+v err=%v", entry, err)
 	}
 }
 
@@ -153,49 +205,6 @@ func TestGracefulDrainActivePrimary(t *testing.T) {
 	// Verify chunk buffer was flushed.
 	if len(srv.chunkBuffer.records) != 0 {
 		t.Fatalf("expected chunk buffer empty, got %d records", len(srv.chunkBuffer.records))
-	}
-}
-
-// TestGracefulShutdownFlushesBeforeDeregister verifies that GracefulDrain
-// flushes all buffered records to object storage before proceeding with
-// the deregistration path. This ensures no data is lost during graceful
-// shutdown of a Primary node.
-func TestGracefulShutdownFlushesBeforeDeregister(t *testing.T) {
-	store := &memory.Bucket{}
-	srv := newChunkBufferTestServer(t, store)
-
-	// Buffer multiple records.
-	records := []*proto.Record{
-		{Revision: 1, Key: []byte("key-1"), Value: []byte("val-1"), LeaderId: "node-a"},
-		{Revision: 2, Key: []byte("key-2"), Value: []byte("val-2"), LeaderId: "node-a"},
-		{Revision: 3, Key: []byte("key-3"), Value: []byte("val-3"), LeaderId: "node-a"},
-	}
-	for _, r := range records {
-		srv.chunkBuffer.records = append(srv.chunkBuffer.records, r)
-		srv.chunkBuffer.bytes += 10
-	}
-
-	if err := srv.GracefulDrain(context.Background()); err != nil {
-		t.Fatalf("GracefulDrain error: %v", err)
-	}
-
-	// Chunk buffer should be empty.
-	if len(srv.chunkBuffer.records) != 0 {
-		t.Fatalf("expected chunk buffer empty, got %d records", len(srv.chunkBuffer.records))
-	}
-
-	// Records should be flushed to object storage.
-	objects, err := store.List(context.Background(), "chunks/")
-	if err != nil {
-		t.Fatalf("store.List() error = %v", err)
-	}
-	if len(objects.Objects) == 0 {
-		t.Fatal("expected chunk file(s) in object storage after flush")
-	}
-
-	// State should be Draining.
-	if srv.state.Primary() != nodestate.PrimaryDraining {
-		t.Fatalf("expected draining, got %s", srv.state.Primary())
 	}
 }
 

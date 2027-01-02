@@ -11,16 +11,37 @@ import (
 	"time"
 )
 
+// TestLoadClusterConfigMembership checks membership defaults and overrides.
+func TestLoadClusterConfigMembership(t *testing.T) {
+	for _, tc := range []struct {
+		data string
+		want MembershipConfig
+	}{
+		{`{}`, MembershipConfig{Duration{time.Second}, 2, Duration{3 * time.Minute}}},
+		{`{"membership":{"heartbeat_interval":"2s","degradation_count":3,"deregistration_timeout":"4m"}}`,
+			MembershipConfig{Duration{2 * time.Second}, 3, Duration{4 * time.Minute}}},
+	} {
+		path := filepath.Join(t.TempDir(), "config.jsonc")
+		if err := os.WriteFile(path, []byte(tc.data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cc, err := LoadClusterConfig(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cc.Membership != tc.want {
+			t.Fatalf("%s: got %+v, want %+v", tc.data, cc.Membership, tc.want)
+		}
+	}
+}
+
 func TestLoadClusterConfigChunkBufferThresholdAge(t *testing.T) {
 	tests := []struct {
 		name        string
 		chunkBuffer string
 		want        time.Duration
-		wantErr     bool
 	}{
 		{name: "duration", chunkBuffer: `{"threshold_age": "1500ms"}`, want: 1500 * time.Millisecond},
-		{name: "deprecated minutes", chunkBuffer: `{"threshold_age_minutes": 2}`, want: 2 * time.Minute},
-		{name: "both set", chunkBuffer: `{"threshold_age": "30s", "threshold_age_minutes": 1}`, wantErr: true},
 		{name: "unset", chunkBuffer: `{}`, want: 0},
 	}
 	for _, tt := range tests {
@@ -32,12 +53,6 @@ func TestLoadClusterConfigChunkBufferThresholdAge(t *testing.T) {
 			}
 
 			cc, err := LoadClusterConfig(path)
-			if tt.wantErr {
-				if err == nil {
-					t.Fatal("LoadClusterConfig() error = nil, want error")
-				}
-				return
-			}
 			if err != nil {
 				t.Fatalf("LoadClusterConfig() error = %v", err)
 			}

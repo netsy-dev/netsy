@@ -175,8 +175,9 @@ const file_proto_node_proto_rawDesc = "" +
 	"\x10CompactionNotice\x12/\n" +
 	"\x13compaction_revision\x18\x01 \x01(\x03R\x12compactionRevision\"8\n" +
 	"\x18CompactionNoticeResponse\x12\x1c\n" +
-	"\tconfirmed\x18\x01 \x01(\bR\tconfirmed2\xa3\x02\n" +
-	"\x04Node\x12?\n" +
+	"\tconfirmed\x18\x01 \x01(\bR\tconfirmed2\xe9\x02\n" +
+	"\x04Node\x12D\n" +
+	"\x12SendHandoverNotice\x12\x16.google.protobuf.Empty\x1a\x16.google.protobuf.Empty\x12?\n" +
 	"\x10PushClusterState\x12\x13.netsy.ClusterState\x1a\x16.google.protobuf.Empty\x128\n" +
 	"\fGetNodeState\x12\x16.google.protobuf.Empty\x1a\x10.netsy.NodeState\x12N\n" +
 	"\x13GetMinWatchRevision\x12\x16.google.protobuf.Empty\x1a\x1f.netsy.MinWatchRevisionResponse\x12P\n" +
@@ -199,21 +200,23 @@ var file_proto_node_proto_goTypes = []any{
 	(*MinWatchRevisionResponse)(nil), // 0: netsy.MinWatchRevisionResponse
 	(*CompactionNotice)(nil),         // 1: netsy.CompactionNotice
 	(*CompactionNoticeResponse)(nil), // 2: netsy.CompactionNoticeResponse
-	(*ClusterState)(nil),             // 3: netsy.ClusterState
-	(*emptypb.Empty)(nil),            // 4: google.protobuf.Empty
+	(*emptypb.Empty)(nil),            // 3: google.protobuf.Empty
+	(*ClusterState)(nil),             // 4: netsy.ClusterState
 	(*NodeState)(nil),                // 5: netsy.NodeState
 }
 var file_proto_node_proto_depIdxs = []int32{
-	3, // 0: netsy.Node.PushClusterState:input_type -> netsy.ClusterState
-	4, // 1: netsy.Node.GetNodeState:input_type -> google.protobuf.Empty
-	4, // 2: netsy.Node.GetMinWatchRevision:input_type -> google.protobuf.Empty
-	1, // 3: netsy.Node.SendCompactionNotice:input_type -> netsy.CompactionNotice
-	4, // 4: netsy.Node.PushClusterState:output_type -> google.protobuf.Empty
-	5, // 5: netsy.Node.GetNodeState:output_type -> netsy.NodeState
-	0, // 6: netsy.Node.GetMinWatchRevision:output_type -> netsy.MinWatchRevisionResponse
-	2, // 7: netsy.Node.SendCompactionNotice:output_type -> netsy.CompactionNoticeResponse
-	4, // [4:8] is the sub-list for method output_type
-	0, // [0:4] is the sub-list for method input_type
+	3, // 0: netsy.Node.SendHandoverNotice:input_type -> google.protobuf.Empty
+	4, // 1: netsy.Node.PushClusterState:input_type -> netsy.ClusterState
+	3, // 2: netsy.Node.GetNodeState:input_type -> google.protobuf.Empty
+	3, // 3: netsy.Node.GetMinWatchRevision:input_type -> google.protobuf.Empty
+	1, // 4: netsy.Node.SendCompactionNotice:input_type -> netsy.CompactionNotice
+	3, // 5: netsy.Node.SendHandoverNotice:output_type -> google.protobuf.Empty
+	3, // 6: netsy.Node.PushClusterState:output_type -> google.protobuf.Empty
+	5, // 7: netsy.Node.GetNodeState:output_type -> netsy.NodeState
+	0, // 8: netsy.Node.GetMinWatchRevision:output_type -> netsy.MinWatchRevisionResponse
+	2, // 9: netsy.Node.SendCompactionNotice:output_type -> netsy.CompactionNoticeResponse
+	5, // [5:10] is the sub-list for method output_type
+	0, // [0:5] is the sub-list for method input_type
 	0, // [0:0] is the sub-list for extension type_name
 	0, // [0:0] is the sub-list for extension extendee
 	0, // [0:0] is the sub-list for field type_name

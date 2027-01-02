@@ -78,56 +78,6 @@ func (HealthState) EnumDescriptor() ([]byte, []int) {
 	return file_proto_state_proto_rawDescGZIP(), []int{0}
 }
 
-// ElectorState represents whether a Node is the cluster Elector.
-type ElectorState int32
-
-const (
-	ElectorState_ELECTOR_UNKNOWN  ElectorState = 0
-	ElectorState_ELECTOR_FOLLOWER ElectorState = 1
-	ElectorState_ELECTOR_LEADER   ElectorState = 2
-)
-
-// Enum value maps for ElectorState.
-var (
-	ElectorState_name = map[int32]string{
-		0: "ELECTOR_UNKNOWN",
-		1: "ELECTOR_FOLLOWER",
-		2: "ELECTOR_LEADER",
-	}
-	ElectorState_value = map[string]int32{
-		"ELECTOR_UNKNOWN":  0,
-		"ELECTOR_FOLLOWER": 1,
-		"ELECTOR_LEADER":   2,
-	}
-)
-
-func (x ElectorState) Enum() *ElectorState {
-	p := new(ElectorState)
-	*p = x
-	return p
-}
-
-func (x ElectorState) String() string {
-	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
-}
-
-func (ElectorState) Descriptor() protoreflect.EnumDescriptor {
-	return file_proto_state_proto_enumTypes[1].Descriptor()
-}
-
-func (ElectorState) Type() protoreflect.EnumType {
-	return &file_proto_state_proto_enumTypes[1]
-}
-
-func (x ElectorState) Number() protoreflect.EnumNumber {
-	return protoreflect.EnumNumber(x)
-}
-
-// Deprecated: Use ElectorState.Descriptor instead.
-func (ElectorState) EnumDescriptor() ([]byte, []int) {
-	return file_proto_state_proto_rawDescGZIP(), []int{1}
-}
-
 // PrimaryState represents a Node's role relative to the Primary.
 type PrimaryState int32
 
@@ -168,11 +118,11 @@ func (x PrimaryState) String() string {
 }
 
 func (PrimaryState) Descriptor() protoreflect.EnumDescriptor {
-	return file_proto_state_proto_enumTypes[2].Descriptor()
+	return file_proto_state_proto_enumTypes[1].Descriptor()
 }
 
 func (PrimaryState) Type() protoreflect.EnumType {
-	return &file_proto_state_proto_enumTypes[2]
+	return &file_proto_state_proto_enumTypes[1]
 }
 
 func (x PrimaryState) Number() protoreflect.EnumNumber {
@@ -181,16 +131,15 @@ func (x PrimaryState) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use PrimaryState.Descriptor instead.
 func (PrimaryState) EnumDescriptor() ([]byte, []int) {
-	return file_proto_state_proto_rawDescGZIP(), []int{2}
+	return file_proto_state_proto_rawDescGZIP(), []int{1}
 }
 
-// NodeState is the full state triple carried in Heartbeats and Receipts,
-// and returned by GetNodeState during election.
+// NodeState describes a Node's health, role and latest Revision. Replicas
+// send it in Heartbeats and Receipts. GetNodeState returns it during elections.
 type NodeState struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	NodeId         string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
 	HealthState    HealthState            `protobuf:"varint,2,opt,name=health_state,json=healthState,proto3,enum=netsy.HealthState" json:"health_state,omitempty"`
-	ElectorState   ElectorState           `protobuf:"varint,3,opt,name=elector_state,json=electorState,proto3,enum=netsy.ElectorState" json:"elector_state,omitempty"`
 	PrimaryState   PrimaryState           `protobuf:"varint,4,opt,name=primary_state,json=primaryState,proto3,enum=netsy.PrimaryState" json:"primary_state,omitempty"`
 	LatestRevision int64                  `protobuf:"varint,5,opt,name=latest_revision,json=latestRevision,proto3" json:"latest_revision,omitempty"`
 	StartTime      int64                  `protobuf:"varint,6,opt,name=start_time,json=startTime,proto3" json:"start_time,omitempty"` // used during election tiebreaker
@@ -240,13 +189,6 @@ func (x *NodeState) GetHealthState() HealthState {
 		return x.HealthState
 	}
 	return HealthState_HEALTH_UNKNOWN
-}
-
-func (x *NodeState) GetElectorState() ElectorState {
-	if x != nil {
-		return x.ElectorState
-	}
-	return ElectorState_ELECTOR_UNKNOWN
 }
 
 func (x *NodeState) GetPrimaryState() PrimaryState {
@@ -331,17 +273,16 @@ func (x *NodeInfo) GetPeerAdvertiseAddress() string {
 	return ""
 }
 
-// ClusterState holds the current Elector and Primary as seen by the cluster.
-// Pushed to every Node by the Elector whenever either role changes.
+// ClusterState identifies the Primary and its role in the Cluster.
+// The Primary pushes it to registered Nodes when it starts and becomes Active.
 type ClusterState struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
-	Elector   *NodeInfo              `protobuf:"bytes,1,opt,name=elector,proto3" json:"elector,omitempty"`
 	Primary   *NodeInfo              `protobuf:"bytes,2,opt,name=primary,proto3" json:"primary,omitempty"`                       // empty if no Primary elected
 	NodeCount int32                  `protobuf:"varint,3,opt,name=node_count,json=nodeCount,proto3" json:"node_count,omitempty"` // total registered Nodes for quorum calculation
-	// s3lect leadership term of the Elector. Nodes reject pushes with a lower
-	// term than they have seen. 0 if the Elector doesn't send one.
-	ElectorTerm   uint64 `protobuf:"varint,4,opt,name=elector_term,json=electorTerm,proto3" json:"elector_term,omitempty"`
-	PrimaryTerm   uint64 `protobuf:"varint,5,opt,name=primary_term,json=primaryTerm,proto3" json:"primary_term,omitempty"`
+	// Nodes reject updates from an older s3lect term, even if the same Node
+	// becomes Primary again.
+	PrimaryTerm   uint64       `protobuf:"varint,5,opt,name=primary_term,json=primaryTerm,proto3" json:"primary_term,omitempty"`
+	PrimaryState  PrimaryState `protobuf:"varint,6,opt,name=primary_state,json=primaryState,proto3,enum=netsy.PrimaryState" json:"primary_state,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -376,13 +317,6 @@ func (*ClusterState) Descriptor() ([]byte, []int) {
 	return file_proto_state_proto_rawDescGZIP(), []int{2}
 }
 
-func (x *ClusterState) GetElector() *NodeInfo {
-	if x != nil {
-		return x.Elector
-	}
-	return nil
-}
-
 func (x *ClusterState) GetPrimary() *NodeInfo {
 	if x != nil {
 		return x.Primary
@@ -397,13 +331,6 @@ func (x *ClusterState) GetNodeCount() int32 {
 	return 0
 }
 
-func (x *ClusterState) GetElectorTerm() uint64 {
-	if x != nil {
-		return x.ElectorTerm
-	}
-	return 0
-}
-
 func (x *ClusterState) GetPrimaryTerm() uint64 {
 	if x != nil {
 		return x.PrimaryTerm
@@ -411,39 +338,40 @@ func (x *ClusterState) GetPrimaryTerm() uint64 {
 	return 0
 }
 
+func (x *ClusterState) GetPrimaryState() PrimaryState {
+	if x != nil {
+		return x.PrimaryState
+	}
+	return PrimaryState_PRIMARY_UNKNOWN
+}
+
 var File_proto_state_proto protoreflect.FileDescriptor
 
 const file_proto_state_proto_rawDesc = "" +
 	"\n" +
-	"\x11proto/state.proto\x12\x05netsy\"\x97\x02\n" +
+	"\x11proto/state.proto\x12\x05netsy\"\xe3\x01\n" +
 	"\tNodeState\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x125\n" +
 	"\fhealth_state\x18\x02 \x01(\x0e2\x12.netsy.HealthStateR\vhealthState\x128\n" +
-	"\relector_state\x18\x03 \x01(\x0e2\x13.netsy.ElectorStateR\felectorState\x128\n" +
 	"\rprimary_state\x18\x04 \x01(\x0e2\x13.netsy.PrimaryStateR\fprimaryState\x12'\n" +
 	"\x0flatest_revision\x18\x05 \x01(\x03R\x0elatestRevision\x12\x1d\n" +
 	"\n" +
-	"start_time\x18\x06 \x01(\x03R\tstartTime\"v\n" +
+	"start_time\x18\x06 \x01(\x03R\tstartTimeJ\x04\b\x03\x10\x04\"v\n" +
 	"\bNodeInfo\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12\x1b\n" +
 	"\tmember_id\x18\x02 \x01(\x04R\bmemberId\x124\n" +
-	"\x16peer_advertise_address\x18\x03 \x01(\tR\x14peerAdvertiseAddress\"\xc9\x01\n" +
+	"\x16peer_advertise_address\x18\x03 \x01(\tR\x14peerAdvertiseAddress\"\xc1\x01\n" +
 	"\fClusterState\x12)\n" +
-	"\aelector\x18\x01 \x01(\v2\x0f.netsy.NodeInfoR\aelector\x12)\n" +
 	"\aprimary\x18\x02 \x01(\v2\x0f.netsy.NodeInfoR\aprimary\x12\x1d\n" +
 	"\n" +
 	"node_count\x18\x03 \x01(\x05R\tnodeCount\x12!\n" +
-	"\felector_term\x18\x04 \x01(\x04R\velectorTerm\x12!\n" +
-	"\fprimary_term\x18\x05 \x01(\x04R\vprimaryTerm*^\n" +
+	"\fprimary_term\x18\x05 \x01(\x04R\vprimaryTerm\x128\n" +
+	"\rprimary_state\x18\x06 \x01(\x0e2\x13.netsy.PrimaryStateR\fprimaryStateJ\x04\b\x01\x10\x02J\x04\b\x04\x10\x05*^\n" +
 	"\vHealthState\x12\x12\n" +
 	"\x0eHEALTH_UNKNOWN\x10\x00\x12\x12\n" +
 	"\x0eHEALTH_LOADING\x10\x01\x12\x12\n" +
 	"\x0eHEALTH_HEALTHY\x10\x02\x12\x13\n" +
-	"\x0fHEALTH_DEGRADED\x10\x03*M\n" +
-	"\fElectorState\x12\x13\n" +
-	"\x0fELECTOR_UNKNOWN\x10\x00\x12\x14\n" +
-	"\x10ELECTOR_FOLLOWER\x10\x01\x12\x12\n" +
-	"\x0eELECTOR_LEADER\x10\x02*x\n" +
+	"\x0fHEALTH_DEGRADED\x10\x03*x\n" +
 	"\fPrimaryState\x12\x13\n" +
 	"\x0fPRIMARY_UNKNOWN\x10\x00\x12\x13\n" +
 	"\x0fPRIMARY_REPLICA\x10\x01\x12\x14\n" +
@@ -463,27 +391,25 @@ func file_proto_state_proto_rawDescGZIP() []byte {
 	return file_proto_state_proto_rawDescData
 }
 
-var file_proto_state_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
+var file_proto_state_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
 var file_proto_state_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
 var file_proto_state_proto_goTypes = []any{
 	(HealthState)(0),     // 0: netsy.HealthState
-	(ElectorState)(0),    // 1: netsy.ElectorState
-	(PrimaryState)(0),    // 2: netsy.PrimaryState
-	(*NodeState)(nil),    // 3: netsy.NodeState
-	(*NodeInfo)(nil),     // 4: netsy.NodeInfo
-	(*ClusterState)(nil), // 5: netsy.ClusterState
+	(PrimaryState)(0),    // 1: netsy.PrimaryState
+	(*NodeState)(nil),    // 2: netsy.NodeState
+	(*NodeInfo)(nil),     // 3: netsy.NodeInfo
+	(*ClusterState)(nil), // 4: netsy.ClusterState
 }
 var file_proto_state_proto_depIdxs = []int32{
 	0, // 0: netsy.NodeState.health_state:type_name -> netsy.HealthState
-	1, // 1: netsy.NodeState.elector_state:type_name -> netsy.ElectorState
-	2, // 2: netsy.NodeState.primary_state:type_name -> netsy.PrimaryState
-	4, // 3: netsy.ClusterState.elector:type_name -> netsy.NodeInfo
-	4, // 4: netsy.ClusterState.primary:type_name -> netsy.NodeInfo
-	5, // [5:5] is the sub-list for method output_type
-	5, // [5:5] is the sub-list for method input_type
-	5, // [5:5] is the sub-list for extension type_name
-	5, // [5:5] is the sub-list for extension extendee
-	0, // [0:5] is the sub-list for field type_name
+	1, // 1: netsy.NodeState.primary_state:type_name -> netsy.PrimaryState
+	3, // 2: netsy.ClusterState.primary:type_name -> netsy.NodeInfo
+	1, // 3: netsy.ClusterState.primary_state:type_name -> netsy.PrimaryState
+	4, // [4:4] is the sub-list for method output_type
+	4, // [4:4] is the sub-list for method input_type
+	4, // [4:4] is the sub-list for extension type_name
+	4, // [4:4] is the sub-list for extension extendee
+	0, // [0:4] is the sub-list for field type_name
 }
 
 func init() { file_proto_state_proto_init() }
@@ -496,7 +422,7 @@ func file_proto_state_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_state_proto_rawDesc), len(file_proto_state_proto_rawDesc)),
-			NumEnums:      3,
+			NumEnums:      2,
 			NumMessages:   3,
 			NumExtensions: 0,
 			NumServices:   0,

@@ -2,7 +2,6 @@
 // Copyright The Netsy Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Package peerclient manages outbound gRPC client connections to peer
-// Nodes. It owns the current Elector and Primary connections and
-// updates them when the cluster state changes.
+// Package peerclient manages outbound gRPC connections to other Nodes.
+// It reconnects to the Primary when the Primary or its term changes.
 package peerclient

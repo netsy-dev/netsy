@@ -9,9 +9,10 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/podplane/adapters/storage"
+
 	"github.com/netsy-dev/netsy/v2/internal/datastore"
 	pb "github.com/netsy-dev/netsy/v2/internal/proto"
-	"github.com/podplane/adapters/storage"
 )
 
 // marshalSyncChunk encodes the records for one synchronous chunk write. The
@@ -43,7 +44,7 @@ func (ps *Server) writeChunk(ctx context.Context, key string, data []byte) (atte
 	}
 	_, err = storage.PutBytes(ctx, ps.storageClient, key, data, storage.IfNotExist())
 	if err == nil {
-		return true, nil
+		return true, ps.CheckWriteLease()
 	}
 	if leaseErr := ps.writeLease.check(); leaseErr != nil {
 		return true, fmt.Errorf("upload failed: %w; retry blocked: %w", err, leaseErr)
@@ -52,7 +53,14 @@ func (ps *Server) writeChunk(ctx context.Context, key string, data []byte) (atte
 	if ps.retryMetrics != nil {
 		ps.retryMetrics.Inc("object_storage_write")
 	}
-	return true, datastore.PutIfAbsent(ctx, ps.storageClient, key, data)
+	if err := ps.CheckWriteLease(); err != nil {
+		return true, err
+	}
+	err = datastore.PutIfAbsent(ctx, ps.storageClient, key, data)
+	if err == nil {
+		err = ps.CheckWriteLease()
+	}
+	return true, err
 }
 
 // writeRecordIfMissing ensures a record's chunk file exists in object storage,
@@ -75,6 +83,9 @@ func (ps *Server) writeChunkIfMissing(ctx context.Context, key string, data []by
 	}
 	start := time.Now()
 	err := datastore.PutIfAbsent(ctx, ps.storageClient, key, data)
+	if err == nil {
+		err = ps.CheckWriteLease()
+	}
 	if ps.storageMetrics != nil {
 		ps.storageMetrics.ObserveWrite("chunk", "sync", int64(len(data)), time.Since(start), err)
 	}

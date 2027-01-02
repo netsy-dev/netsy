@@ -7,9 +7,11 @@ package heartbeat
 import (
 	"context"
 	"log/slog"
-	"sync"
 	"sync/atomic"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/netsy-dev/netsy/v2/internal/metrics"
 	"github.com/netsy-dev/netsy/v2/internal/nodestate"
@@ -22,33 +24,32 @@ type RevisionSource interface {
 	LatestRevision() (int64, error)
 }
 
-// Sender sends heartbeats to the Elector and Primary on a single
-// cadence. It uses the following routing logic:
+// Sender checks whether to send a Heartbeat every membership.heartbeat_interval.
 //
-//   - To the Elector: always send on heartbeat_interval.
-//   - To the Primary: send on heartbeat_interval only when
-//     no Receipt has been sent within that window.
-//   - When Elector == Primary: a single heartbeat satisfies both.
+//   - If no Primary is known or this Node is the Primary, skip the send.
+//   - If the Replica sent a Receipt within the last interval, skip the
+//     standalone Heartbeat because the Receipt already included one.
+//   - Otherwise, send a standalone Heartbeat to the Primary.
+//
+// Receipts from a previous term don't count, even if the same Node wins again.
 type Sender struct {
-	logger    *slog.Logger
-	nodeID    string
-	state     *nodestate.State
-	peers     *peerclient.Manager
-	db        RevisionSource
-	startTime int64
-	interval  time.Duration
+	logger       *slog.Logger
+	registration *proto.RegisterNodeRequest
+	state        *nodestate.State
+	peers        *peerclient.Manager
+	db           RevisionSource
+	startTime    int64
+	interval     time.Duration
 
 	// lastReceiptSent tracks when the last Receipt was sent to the
 	// Primary, which should be updated atomically by the replication
 	// layer. If zero, no Receipt has been sent yet.
 	lastReceiptSent atomic.Int64
 
-	// lastPrimaryNodeID tracks the Primary node ID from the previous
-	// tick so we can clear lastReceiptSent on Primary changes.
-	lastPrimaryMu     sync.Mutex
+	// Only the heartbeat loop reads or writes the previous tick's target.
 	lastPrimaryNodeID string
+	lastPrimaryTerm   uint64
 
-	electorHeartbeatSent atomic.Bool
 	primaryHeartbeatSent atomic.Bool
 
 	// caughtUp, once set, ties a Replica's health to its Follow stream.
@@ -64,7 +65,7 @@ type Sender struct {
 // NewSender creates a heartbeat Sender.
 func NewSender(
 	logger *slog.Logger,
-	nodeID string,
+	registration *proto.RegisterNodeRequest,
 	state *nodestate.State,
 	peers *peerclient.Manager,
 	db RevisionSource,
@@ -74,7 +75,7 @@ func NewSender(
 ) *Sender {
 	return &Sender{
 		logger:       logger,
-		nodeID:       nodeID,
+		registration: registration,
 		state:        state,
 		peers:        peers,
 		db:           db,
@@ -86,17 +87,35 @@ func NewSender(
 
 // followLagCadences is how many consecutive heartbeat cadences a Replica may
 // spend not caught up with a remote Primary before it self-degrades. It
-// covers a Follow reconnect and a short replay.
+// covers a Follow reconnect and a short catch-up period.
 const followLagCadences = 3
 
-// EnableRecovery ties a Replica's health to caughtUp, which reports
-// whether it holds every committed record on a live Follow stream. A Healthy
-// Replica that stays behind a remote Primary for followLagCadences degrades,
-// and a Degraded Replica returns to Healthy after a cadence in which every
-// heartbeat succeeded and it is caught up. Call it once Loading has
-// completed, so it never races the Loading flow's own transition to Healthy.
+// EnableRecovery ties a Replica's health to caughtUp, which reports whether
+// it has every committed Record on a live Follow stream. A Replica that stays
+// behind an Active Primary for followLagCadences intervals becomes Degraded.
+// It returns to Healthy once it catches up and reaches the Primary again.
+// Call this after Loading so recovery doesn't race the initial transition to Healthy.
 func (s *Sender) EnableRecovery(caughtUp func() bool) {
 	s.caughtUp.Store(&caughtUp)
+}
+
+// ProbeStarting sends a Heartbeat immediately so a Replica that lost contact
+// with the previous Primary can recover before the new Primary checks its health.
+func (s *Sender) ProbeStarting(ctx context.Context) {
+	cs := s.state.ClusterState()
+	if cs.PrimaryState != nodestate.PrimaryStarting || s.state.Health() != nodestate.HealthDegraded || s.caughtUp.Load() == nil {
+		return
+	}
+	client := s.peers.PrimaryClient()
+	if client == nil {
+		return
+	}
+	if _, err := client.SendHeartbeat(ctx, s.BuildNodeState()); err != nil {
+		return
+	}
+	if current := s.state.ClusterState(); current.PrimaryTerm == cs.PrimaryTerm && current.PrimaryState == nodestate.PrimaryStarting && s.state.Health() == nodestate.HealthDegraded {
+		s.recover("replica reached starting primary")
+	}
 }
 
 // MarkReceiptSent records that a Receipt was just sent to the Primary,
@@ -129,64 +148,14 @@ func (s *Sender) runLoop(ctx context.Context) {
 	}
 }
 
-// sendHeartbeats sends one cadence of heartbeats to the Elector and Primary,
-// then updates a Replica's health from its Follow stream.
+// sendHeartbeats sends a Heartbeat if needed, then checks the Replica's
+// Follow stream for lag if the Primary and its term haven't changed.
 func (s *Sender) sendHeartbeats(ctx context.Context) {
-	var wg sync.WaitGroup
-	var electorOK, primaryOK bool
-	wg.Add(2)
-	go func() { defer wg.Done(); electorOK = s.sendToElector(ctx) }()
-	go func() { defer wg.Done(); primaryOK = s.sendToPrimaryIfNeeded(ctx) }()
-	wg.Wait()
-	s.recoverIfCaughtUp(ctx, electorOK, primaryOK)
-}
-
-// sendToElector retries once. Losing the Elector doesn't revoke the
-// Primary's storage lease or interrupt replication.
-func (s *Sender) sendToElector(ctx context.Context) bool {
+	ok := s.sendToPrimaryIfNeeded(ctx)
 	cs := s.state.ClusterState()
-	client := s.peers.ElectorClient()
-
-	if client == nil {
-		return false
+	if cs.Primary.NodeID == s.lastPrimaryNodeID && cs.PrimaryTerm == s.lastPrimaryTerm {
+		s.recoverIfCaughtUp(ctx, ok)
 	}
-
-	ns := s.BuildNodeState()
-
-	sendCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
-	if _, err := client.SendHeartbeat(sendCtx, ns); err != nil {
-		s.logger.Warn("failed to send heartbeat",
-			"target", "elector",
-			"attempt", 1,
-			"error", err,
-		)
-
-		if s.retryMetrics != nil {
-			s.retryMetrics.Inc("heartbeat_send")
-		}
-		if _, err := client.SendHeartbeat(sendCtx, ns); err != nil {
-			s.logger.Warn("failed to send heartbeat",
-				"target", "elector",
-				"attempt", 2,
-				"error", err,
-			)
-			return false
-		}
-	}
-
-	if !s.electorHeartbeatSent.Swap(true) {
-		s.logger.Info("first elector heartbeat sent", "target", cs.Elector.NodeID)
-	}
-
-	// When Elector == Primary, this heartbeat satisfies both since the
-	// server-side processing uses the same code path. Mark it so the
-	// primary loop does not send a redundant heartbeat.
-	if cs.Elector.NodeID != "" && cs.Elector.NodeID == cs.Primary.NodeID {
-		s.lastReceiptSent.Store(time.Now().UnixNano())
-	}
-	return true
 }
 
 // sendToPrimaryIfNeeded sends a standalone heartbeat to the Primary when the
@@ -197,29 +166,20 @@ func (s *Sender) sendToPrimaryIfNeeded(ctx context.Context) bool {
 
 	// Clear lastReceiptSent when the Primary changes so a receipt to
 	// the old Primary does not suppress the first heartbeat to the new one.
-	s.lastPrimaryMu.Lock()
-	if cs.Primary.NodeID != s.lastPrimaryNodeID {
+	if cs.Primary.NodeID != s.lastPrimaryNodeID || cs.PrimaryTerm != s.lastPrimaryTerm {
 		s.lastPrimaryNodeID = cs.Primary.NodeID
+		s.lastPrimaryTerm = cs.PrimaryTerm
+		s.behindCadences = 0
 		s.lastReceiptSent.Store(0)
 	}
-	s.lastPrimaryMu.Unlock()
 
-	// Skip when Elector == Primary (covered by elector heartbeat),
-	// or when this node is the Primary.
-	sameNode := cs.Elector.NodeID != "" && cs.Elector.NodeID == cs.Primary.NodeID
-	isPrimary := cs.Primary.NodeID != "" && cs.Primary.NodeID == s.nodeID
-
-	if sameNode || isPrimary {
+	if cs.Primary.NodeID == "" {
+		return false
+	}
+	if cs.Primary.NodeID == s.registration.GetNodeId() {
 		return true
 	}
 
-	client := s.peers.PrimaryClient()
-	if client == nil {
-		return false
-	}
-
-	// Only send if no Receipt (or elector heartbeat covering primary)
-	// was sent within the replication interval.
 	lastReceipt := s.lastReceiptSent.Load()
 	if lastReceipt > 0 {
 		elapsed := time.Duration(time.Now().UnixNano() - lastReceipt)
@@ -228,12 +188,24 @@ func (s *Sender) sendToPrimaryIfNeeded(ctx context.Context) bool {
 		}
 	}
 
+	client := s.peers.PrimaryClient()
+	if client == nil {
+		return false
+	}
+
 	ns := s.BuildNodeState()
 
 	sendCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
 	if _, err := client.SendHeartbeat(sendCtx, ns); err != nil {
+		if status.Code(err) == codes.NotFound {
+			if _, err := client.RegisterNode(sendCtx, s.registration); err == nil {
+				return true
+			} else {
+				s.logger.Warn("failed to rejoin primary", "error", err)
+			}
+		}
 		s.logger.Warn("failed to send heartbeat",
 			"target", "primary",
 			"attempt", 1,
@@ -249,7 +221,9 @@ func (s *Sender) sendToPrimaryIfNeeded(ctx context.Context) bool {
 				"attempt", 2,
 				"error", err,
 			)
-			s.degradeSelf("primary heartbeat failed after retry", err)
+			if s.state.ClusterState().PrimaryTerm == cs.PrimaryTerm {
+				s.degradeSelf("primary heartbeat failed after retry", err)
+			}
 			return false
 		}
 	}
@@ -260,8 +234,8 @@ func (s *Sender) sendToPrimaryIfNeeded(ctx context.Context) bool {
 	return true
 }
 
-// BuildNodeState constructs the heartbeat payload sent to the Elector or
-// Primary, using the latest local revision when available.
+// BuildNodeState builds the Heartbeat sent to the Primary, either on its own
+// or in a Receipt, using the latest local Revision when available.
 func (s *Sender) BuildNodeState() *proto.NodeState {
 	latestRevision, err := s.db.LatestRevision()
 	if err != nil {
@@ -269,9 +243,8 @@ func (s *Sender) BuildNodeState() *proto.NodeState {
 	}
 
 	return &proto.NodeState{
-		NodeId:         s.nodeID,
+		NodeId:         s.registration.GetNodeId(),
 		HealthState:    nodestate.HealthToProto(s.state.Health()),
-		ElectorState:   nodestate.ElectorToProto(s.state.Elector()),
 		PrimaryState:   nodestate.PrimaryToProto(s.state.Primary()),
 		LatestRevision: latestRevision,
 		StartTime:      s.startTime,
@@ -299,33 +272,25 @@ func (s *Sender) degradeSelf(reason string, cause error) {
 	)
 }
 
-// recoverIfCaughtUp degrades a Healthy Replica that has stayed behind a
-// remote Primary for followLagCadences, and returns a Degraded Replica to
-// Healthy once it is caught up and both heartbeats this cadence were
-// delivered, so the cause of a heartbeat-based self-degradation has cleared.
+// recoverIfCaughtUp marks a Replica Degraded if it falls behind for
+// followLagCadences intervals. It returns to Healthy once it catches up
+// and reaches the Primary again.
 //
-// With no Primary there is nothing to catch up with, so a Degraded Replica
-// recovers once its Elector heartbeat is delivered. Otherwise, losing the
-// Node that was both Elector and Primary would leave every survivor
-// Degraded, and Primary election, which only considers Healthy Nodes, could
-// never pick one. A Replica that is behind still can't become Primary over
-// one with newer data, as election picks the highest revision among the
-// Nodes it contacts.
-func (s *Sender) recoverIfCaughtUp(ctx context.Context, electorOK, primaryOK bool) {
+// While the Primary is Starting, a successful Heartbeat is enough. Waiting
+// for Follow would stall the election: the Primary needs Healthy Nodes for
+// the Revision audit before it can serve Follow.
+func (s *Sender) recoverIfCaughtUp(ctx context.Context, primaryOK bool) {
 	caughtUp := s.caughtUp.Load()
-	primary := s.state.ClusterState().Primary.NodeID
-	if caughtUp == nil || ctx.Err() != nil || s.state.Primary() != nodestate.PrimaryReplica || primary == s.nodeID {
+	cs := s.state.ClusterState()
+	if caughtUp == nil || ctx.Err() != nil || s.state.Primary() != nodestate.PrimaryReplica || cs.Primary.NodeID == s.registration.GetNodeId() || cs.Primary.NodeID == "" {
 		s.behindCadences = 0
 		return
 	}
-	if primary == "" {
+	if cs.PrimaryState != nodestate.PrimaryStarting && cs.PrimaryState != nodestate.PrimaryActive {
 		s.behindCadences = 0
-		if electorOK && s.state.Health() == nodestate.HealthDegraded {
-			s.recover("replica recovered to healthy with no primary")
-		}
 		return
 	}
-	if !(*caughtUp)() {
+	if cs.PrimaryState == nodestate.PrimaryActive && !(*caughtUp)() {
 		s.behindCadences++
 		if s.behindCadences >= followLagCadences {
 			s.degradeSelf("replica is not following the primary", nil)
@@ -333,7 +298,7 @@ func (s *Sender) recoverIfCaughtUp(ctx context.Context, electorOK, primaryOK boo
 		return
 	}
 	s.behindCadences = 0
-	if electorOK && primaryOK && s.state.Health() == nodestate.HealthDegraded {
+	if primaryOK && s.state.Health() == nodestate.HealthDegraded {
 		s.recover("replica recovered to healthy")
 	}
 }

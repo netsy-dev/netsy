@@ -7,7 +7,7 @@ description: "Netsy concepts and system design for data files, multi-node/replic
 ## In This Section
 
 - [Overview](overview.md) – Overview of Netsy terminology, requirements, leader election, and startup process.
-- [Leader Election](leader-election.md) - Netsy two-tier leader election system design.
+- [Leader Election](leader-election.md) - How Nodes choose a Primary and check for missing writes.
 - [Netsy Data Files](data-files.md) – Netsy (.netsy) data file format/specification.
 - [Cluster State Bootstrap](cluster-bootstrap.md) – Seeding a new cluster from a bootstrap snapshot file.
 - [Storage & Replication](storage-replication.md) – Netsy data storage and replication system design.

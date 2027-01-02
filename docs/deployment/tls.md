@@ -8,7 +8,7 @@ description: "TLS certificate requirements and generation for Netsy clusters"
 
 Netsy uses mutual TLS (mTLS) for authentication for Nodes, Peers, and Clients.
 
-Each Node requires a server certificate (for serving gRPC and the Elector/s3lect election health listener) and a client certificate (for Nodes connecting to Peers).
+Each Node requires a server certificate (for gRPC and the s3lect peer-mode HTTPS listener) and a client certificate (for Nodes connecting to Peers).
 
 Presented client certificates embed a role of either `peer` or `client`, and Netsy authorises the connection based on that role.
 
@@ -61,7 +61,7 @@ Both `cluster_id` and `node_id` must be:
 Used by a Node on the Client API and Peer API gRPC servers. Must include:
 
 - **URI SAN**: `netsy://{cluster_id}/peer/{node_id}`
-- **Subject Alternative Names (SANs)**: the advertise addresses and any literal hostnames/IPs that peers or clients actually dial for this Node (Client API, Peer API, and Elector/s3lect peer and health server)
+- **Subject Alternative Names (SANs)**: the hostnames and IPs in the Node's Advertise Addresses, plus any others that Peers or Clients use to reach its Client API, Peer API or s3lect HTTPS server
 - **Key Usage**: Digital Signature, Key Encipherment
 - **Extended Key Usage**: TLS Web Server Authentication
 
@@ -93,11 +93,11 @@ CLIENT_ADDR_IP4="172.16.0.1"
 CLIENT_ADDR_IP6="2001:db8::10"
 PEER_ADDR_IP4="172.16.0.1"
 PEER_ADDR_IP6="2001:db8::10"
-ELECTOR_ADDR_IP4="172.16.0.1"
-ELECTOR_ADDR_IP6="2001:db8::10"
+ELECTION_ADDR_IP4="172.16.0.1"
+ELECTION_ADDR_IP6="2001:db8::10"
 ```
 
-Note that if you want to use DNS names instead of IPs for the Client, Peer, and Elector (s3lect) addresses the examples below will need to be adjusted accordingly. Include SANs only for the actual addresses or hostnames that callers use.
+If you use DNS names instead of IPs for the Client, Peer, or election addresses, adjust the examples below accordingly. Include SANs only for the actual addresses or hostnames that callers use.
 
 ### 1. Create the Cluster CA
 
@@ -138,8 +138,8 @@ IP.1 = ${CLIENT_ADDR_IP4}
 IP.2 = ${CLIENT_ADDR_IP6}
 IP.3 = ${PEER_ADDR_IP4}
 IP.4 = ${PEER_ADDR_IP6}
-IP.5 = ${ELECTOR_ADDR_IP4}
-IP.6 = ${ELECTOR_ADDR_IP6}
+IP.5 = ${ELECTION_ADDR_IP4}
+IP.6 = ${ELECTION_ADDR_IP6}
 IP.7 = 127.0.0.1
 IP.8 = ::1
 DNS.1 = localhost
@@ -264,11 +264,11 @@ For a 3-node cluster, repeat steps 2–3 for each node with a different `NODE_ID
 
 ```bash
 # Node 1
-NODE_ID="node-1" CLIENT_ADDR_V4="172.16.0.1" CLIENT_ADDR_V6="2001:db8::11" PEER_ADDR_V4="172.16.0.1" PEER_ADDR_V6="2001:db8::11" ELECTOR_ADDR_V4="172.16.0.1" ELECTOR_ADDR_V6="2001:db8::11"
+NODE_ID="node-1" CLIENT_ADDR_IP4="172.16.0.1" CLIENT_ADDR_IP6="2001:db8::11" PEER_ADDR_IP4="172.16.0.1" PEER_ADDR_IP6="2001:db8::11" ELECTION_ADDR_IP4="172.16.0.1" ELECTION_ADDR_IP6="2001:db8::11"
 
 # Node 2
-NODE_ID="node-2" CLIENT_ADDR_V4="172.16.0.2" CLIENT_ADDR_V6="2001:db8::12" PEER_ADDR_V4="172.16.0.2" PEER_ADDR_V6="2001:db8::12" ELECTOR_ADDR_V4="172.16.0.2" ELECTOR_ADDR_V6="2001:db8::12"
+NODE_ID="node-2" CLIENT_ADDR_IP4="172.16.0.2" CLIENT_ADDR_IP6="2001:db8::12" PEER_ADDR_IP4="172.16.0.2" PEER_ADDR_IP6="2001:db8::12" ELECTION_ADDR_IP4="172.16.0.2" ELECTION_ADDR_IP6="2001:db8::12"
 
 # Node 3
-NODE_ID="node-3" CLIENT_ADDR_V4="172.16.0.3" CLIENT_ADDR_V6="2001:db8::13" PEER_ADDR_V4="172.16.0.3" PEER_ADDR_V6="2001:db8::13" ELECTOR_ADDR_V4="172.16.0.3" ELECTOR_ADDR_V6="2001:db8::13"
+NODE_ID="node-3" CLIENT_ADDR_IP4="172.16.0.3" CLIENT_ADDR_IP6="2001:db8::13" PEER_ADDR_IP4="172.16.0.3" PEER_ADDR_IP6="2001:db8::13" ELECTION_ADDR_IP4="172.16.0.3" ELECTION_ADDR_IP6="2001:db8::13"
 ```

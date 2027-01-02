@@ -42,16 +42,14 @@ import (
 // clusterOptions are the per-test cluster config values. Zero values take
 // the defaults set in newCluster, which keep every timer short.
 type clusterOptions struct {
-	nodes                int
-	quorum               int // -1 majority (default), 0 disabled, positive static
-	thresholdRecords     int
-	cleanupStrategy      string
-	cleanupBatchSize     int
-	cleanupBatchInterval string
-	primaryPriorTimeout  time.Duration
-	// noServerToken leaves NETSY_SERVER_TOKEN_PATH unset, so a restarted
-	// Elector waits for its old record to time out.
-	noServerToken bool
+	nodes                 int
+	deregistrationTimeout string
+	persistServerToken    bool
+	quorum                int // -1 majority (default), 0 disabled, positive static
+	thresholdRecords      int
+	cleanupStrategy       string
+	cleanupBatchSize      int
+	cleanupBatchInterval  string
 }
 
 // cluster is one isolated Netsy cluster: its own bucket, config, fault
@@ -69,8 +67,10 @@ type cluster struct {
 // called it is restarted, like the make start restart loop.
 type node struct {
 	c                                  *cluster
+	proxy                              *faultProxy
 	num                                int
 	client, peer, election, healthPort int
+	advertisePeer                      string
 	dataDir, logPath                   string
 
 	mu       sync.Mutex
@@ -90,9 +90,6 @@ func newCluster(t *testing.T, opts clusterOptions) *cluster {
 	}
 	if opts.quorum == 0 {
 		opts.quorum = -1
-	}
-	if opts.primaryPriorTimeout == 0 {
-		opts.primaryPriorTimeout = time.Second
 	}
 	if opts.thresholdRecords == 0 {
 		opts.thresholdRecords = 20
@@ -132,7 +129,7 @@ func newCluster(t *testing.T, opts clusterOptions) *cluster {
 			t.Fatal(err)
 		}
 		c.nodes = append(c.nodes, &node{
-			c: c, num: i,
+			c: c, num: i, proxy: c.proxy,
 			client: ports[0], peer: ports[1], election: ports[2], healthPort: ports[3],
 			dataDir: filepath.Join(c.dir, fmt.Sprintf("data-%d", i)),
 			logPath: filepath.Join(c.dir, fmt.Sprintf("netsy-%d.log", i)),
@@ -165,12 +162,9 @@ func (c *cluster) writeConfig() {
 			"provider": "s3", "bucket_name": suite.bucket, "key_prefix": c.prefix,
 			"class": "STANDARD", "encryption": "provider-managed",
 		},
-		"heartbeat_interval": "500ms",
-		"elector": map[string]any{
-			"degradation_count": 2, "deregistration_timeout": "3m", "primary_prior_timeout": c.opts.primaryPriorTimeout.String(),
-		},
+		"membership": map[string]any{"heartbeat_interval": "500ms"},
 		"replication": map[string]any{
-			"quorum": c.opts.quorum, "degradation_count": 2,
+			"quorum":       c.opts.quorum,
 			"chunk_buffer": map[string]any{"threshold_size_mb": 4, "threshold_age": "1s"},
 		},
 		"snapshot": map[string]any{
@@ -182,6 +176,9 @@ func (c *cluster) writeConfig() {
 			"cleanup_strategy":       c.opts.cleanupStrategy,
 		},
 		"compaction_interval": "5m",
+	}
+	if c.opts.deregistrationTimeout != "" {
+		cfg["membership"] = map[string]any{"heartbeat_interval": "500ms", "deregistration_timeout": c.opts.deregistrationTimeout}
 	}
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
@@ -209,18 +206,19 @@ func (c *cluster) startAll() {
 	c.waitHealthy()
 }
 
-// waitPrimary waits for an active Primary and returns it.
+// waitPrimary waits for exactly one active Primary and returns it.
 func (c *cluster) waitPrimary() *node {
 	c.t.Helper()
 	var primary *node
-	waitFor(c.t, 30*time.Second, "an active Primary", func() (bool, string) {
+	waitFor(c.t, 60*time.Second, "one active Primary", func() (bool, string) {
+		var active []int
 		for _, n := range c.nodes {
 			if n.running() && n.metric(`netsy_state_primary{state="active"}`) == 1 {
 				primary = n
-				return true, ""
+				active = append(active, n.num)
 			}
 		}
-		return false, "no node reports netsy_state_primary active"
+		return len(active) == 1, fmt.Sprintf("active Primaries: %v", active)
 	})
 	return primary
 }
@@ -429,6 +427,10 @@ func (n *node) launchLocked() {
 	certs := suite.certsDir
 	id := fmt.Sprintf("dev-node-%d", n.num)
 	addr := func(port int) string { return fmt.Sprintf("127.0.0.1:%d", port) }
+	peer := n.advertisePeer
+	if peer == "" {
+		peer = addr(n.peer)
+	}
 	cmd := exec.Command(suite.bin)
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
@@ -440,12 +442,12 @@ func (n *node) launchLocked() {
 		"AWS_REGION=us-east-1",
 		"AWS_EC2_METADATA_DISABLED=true",
 		"AWS_S3_USE_PATH_STYLE=true",
-		"AWS_ENDPOINT_URL=" + n.c.proxy.URL(),
+		"AWS_ENDPOINT_URL=" + n.proxy.URL(),
 		"NETSY_CONFIG=" + n.c.configPath(),
 		"NETSY_NODE_ID=" + id,
 		"NETSY_DATA_DIR=" + n.dataDir,
 		"NETSY_BIND_CLIENT=" + addr(n.client), "NETSY_ADVERTISE_CLIENT=" + addr(n.client),
-		"NETSY_BIND_PEER=" + addr(n.peer), "NETSY_ADVERTISE_PEER=" + addr(n.peer),
+		"NETSY_BIND_PEER=" + addr(n.peer), "NETSY_ADVERTISE_PEER=" + peer,
 		"NETSY_BIND_ELECTION=" + addr(n.election), "NETSY_ADVERTISE_ELECTION=" + addr(n.election),
 		"NETSY_BIND_HEALTH=" + addr(n.healthPort),
 		"NETSY_TLS_CA_CERT=" + filepath.Join(certs, "ca.crt"),
@@ -454,8 +456,8 @@ func (n *node) launchLocked() {
 		"NETSY_TLS_CLIENT_CERT=" + filepath.Join(certs, id, "peer.crt"),
 		"NETSY_TLS_CLIENT_KEY=" + filepath.Join(certs, id, "peer.key"),
 	}
-	if !n.c.opts.noServerToken {
-		cmd.Env = append(cmd.Env, "NETSY_SERVER_TOKEN_PATH="+filepath.Join(n.c.dir, fmt.Sprintf("server-token-%d", n.num)))
+	if n.c.opts.persistServerToken {
+		cmd.Env = append(cmd.Env, "NETSY_SERVER_TOKEN_PATH="+filepath.Join(n.dataDir, "server-token"))
 	}
 	cmd.Stdout, cmd.Stderr = logFile, logFile
 	if err := cmd.Start(); err != nil {
@@ -479,8 +481,8 @@ func (n *node) launchLocked() {
 }
 
 // stop sends sig to the node and waits for it to exit, killing it after
-// 10s. It returns how long the process took to exit.
-func (n *node) stop(sig syscall.Signal) time.Duration {
+// 10s. It returns the elapsed time and exit code (-1 if killed or absent).
+func (n *node) stop(sig syscall.Signal) (time.Duration, int) {
 	n.mu.Lock()
 	cmd, exited := n.cmd, n.exited
 	n.stopping = true
@@ -491,7 +493,7 @@ func (n *node) stop(sig syscall.Signal) time.Duration {
 	}
 	n.mu.Unlock()
 	if cmd == nil {
-		return 0
+		return 0, -1
 	}
 	start := time.Now()
 	_ = cmd.Process.Signal(sig)
@@ -501,7 +503,7 @@ func (n *node) stop(sig syscall.Signal) time.Duration {
 		_ = cmd.Process.Kill()
 		<-exited
 	}
-	return time.Since(start)
+	return time.Since(start), cmd.ProcessState.ExitCode()
 }
 
 // signal sends sig to the running process without stopping the node, such
@@ -645,12 +647,13 @@ func (n *node) logContains(s string) bool {
 }
 
 // faultProxy sits between the nodes and object storage, counts list and
-// bulk delete requests, and can make deletes fail.
+// bulk delete requests, and can make deletes or leadership writes fail.
 type faultProxy struct {
-	srv         *httptest.Server
-	mode        atomic.Value // "", "key-errors", "server-error" or "elector-outage"
-	lists       atomic.Int64
-	bulkDeletes atomic.Int64
+	srv           *httptest.Server
+	mode          atomic.Value // empty passes requests through
+	delayedDelete atomic.Pointer[http.Request]
+	lists         atomic.Int64
+	bulkDeletes   atomic.Int64
 }
 
 // newFaultProxy starts a proxy to upstream that is closed with the test.
@@ -663,7 +666,24 @@ func newFaultProxy(t *testing.T, upstream string) *faultProxy {
 	p.mode.Store("")
 	rp := httputil.NewSingleHostReverseProxy(u)
 	p.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if p.mode.Load() == "elector-outage" && strings.HasSuffix(r.URL.Path, "/leader/elector.json") && r.Method == http.MethodPut {
+		if p.mode.Load() == "delay-deregistration" && r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/nodes/") {
+			// Let the Primary retry while the original request is still in flight.
+			pending := r.Clone(context.Background())
+			pending.Body = http.NoBody
+			if p.delayedDelete.CompareAndSwap(nil, pending) {
+				w.WriteHeader(http.StatusGatewayTimeout)
+				return
+			}
+		}
+		if p.mode.Load() == "block-deregistration" && strings.Contains(r.URL.Path, "/nodes/") && r.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if p.mode.Load() == "block-chunks" && strings.Contains(r.URL.Path, "/chunks/") && r.Method == http.MethodPut {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if p.mode.Load() == "block-leadership" && strings.HasSuffix(r.URL.Path, "/leader/primary.json") && r.Method == http.MethodPut {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}

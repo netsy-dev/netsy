@@ -18,9 +18,6 @@ func TestInitialState(t *testing.T) {
 	if s.Health() != HealthLoading {
 		t.Fatalf("expected HealthLoading, got %s", s.Health())
 	}
-	if s.Elector() != ElectorFollower {
-		t.Fatalf("expected ElectorFollower, got %s", s.Elector())
-	}
 	if s.Primary() != PrimaryReplica {
 		t.Fatalf("expected PrimaryReplica, got %s", s.Primary())
 	}
@@ -57,35 +54,6 @@ func TestHealthTransitions(t *testing.T) {
 			}
 			if err == nil && s.Health() != tt.to {
 				t.Fatalf("expected %s, got %s", tt.to, s.Health())
-			}
-		})
-	}
-}
-
-func TestElectorTransitions(t *testing.T) {
-	tests := []struct {
-		name    string
-		from    ElectorState
-		to      ElectorState
-		wantErr bool
-	}{
-		{"follower->leader", ElectorFollower, ElectorLeader, false},
-		{"leader->follower", ElectorLeader, ElectorFollower, false},
-		{"follower->follower", ElectorFollower, ElectorFollower, true},
-		{"leader->leader", ElectorLeader, ElectorLeader, true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			s := newTestState()
-			if tt.from == ElectorLeader {
-				_ = s.SetElector(ElectorLeader)
-			}
-			err := s.SetElector(tt.to)
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("SetElector(%s -> %s) error = %v, wantErr %v", tt.from, tt.to, err, tt.wantErr)
-			}
-			if err == nil && s.Elector() != tt.to {
-				t.Fatalf("expected %s, got %s", tt.to, s.Elector())
 			}
 		})
 	}

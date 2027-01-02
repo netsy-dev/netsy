@@ -24,17 +24,26 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	Primary_Follow_FullMethodName        = "/netsy.Primary/Follow"
-	Primary_SendHeartbeat_FullMethodName = "/netsy.Primary/SendHeartbeat"
+	Primary_RegisterNode_FullMethodName    = "/netsy.Primary/RegisterNode"
+	Primary_DeregisterNode_FullMethodName  = "/netsy.Primary/DeregisterNode"
+	Primary_GetClusterState_FullMethodName = "/netsy.Primary/GetClusterState"
+	Primary_GetMemberList_FullMethodName   = "/netsy.Primary/GetMemberList"
+	Primary_Follow_FullMethodName          = "/netsy.Primary/Follow"
+	Primary_SendHeartbeat_FullMethodName   = "/netsy.Primary/SendHeartbeat"
 )
 
 // PrimaryClient is the client API for Primary service.
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// Primary service — hosted by the Primary Node for replication streaming
-// and standalone heartbeat collection from Replicas.
+// The Primary service handles Node registration, Cluster State queries,
+// Heartbeats, and replication. Replicas can open Follow streams once the
+// Primary is Active.
 type PrimaryClient interface {
+	RegisterNode(ctx context.Context, in *RegisterNodeRequest, opts ...grpc.CallOption) (*RegisterNodeResponse, error)
+	DeregisterNode(ctx context.Context, in *DeregisterNodeRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
+	GetClusterState(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*ClusterState, error)
+	GetMemberList(ctx context.Context, in *GetMemberListRequest, opts ...grpc.CallOption) (*GetMemberListResponse, error)
 	Follow(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[ReplicaMessage, PrimaryMessage], error)
 	SendHeartbeat(ctx context.Context, in *NodeState, opts ...grpc.CallOption) (*emptypb.Empty, error)
 }
@@ -45,6 +54,46 @@ type primaryClient struct {
 
 func NewPrimaryClient(cc grpc.ClientConnInterface) PrimaryClient {
 	return &primaryClient{cc}
+}
+
+func (c *primaryClient) RegisterNode(ctx context.Context, in *RegisterNodeRequest, opts ...grpc.CallOption) (*RegisterNodeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RegisterNodeResponse)
+	err := c.cc.Invoke(ctx, Primary_RegisterNode_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *primaryClient) DeregisterNode(ctx context.Context, in *DeregisterNodeRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(emptypb.Empty)
+	err := c.cc.Invoke(ctx, Primary_DeregisterNode_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *primaryClient) GetClusterState(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*ClusterState, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ClusterState)
+	err := c.cc.Invoke(ctx, Primary_GetClusterState_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *primaryClient) GetMemberList(ctx context.Context, in *GetMemberListRequest, opts ...grpc.CallOption) (*GetMemberListResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetMemberListResponse)
+	err := c.cc.Invoke(ctx, Primary_GetMemberList_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (c *primaryClient) Follow(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[ReplicaMessage, PrimaryMessage], error) {
@@ -74,9 +123,14 @@ func (c *primaryClient) SendHeartbeat(ctx context.Context, in *NodeState, opts .
 // All implementations must embed UnimplementedPrimaryServer
 // for forward compatibility.
 //
-// Primary service — hosted by the Primary Node for replication streaming
-// and standalone heartbeat collection from Replicas.
+// The Primary service handles Node registration, Cluster State queries,
+// Heartbeats, and replication. Replicas can open Follow streams once the
+// Primary is Active.
 type PrimaryServer interface {
+	RegisterNode(context.Context, *RegisterNodeRequest) (*RegisterNodeResponse, error)
+	DeregisterNode(context.Context, *DeregisterNodeRequest) (*emptypb.Empty, error)
+	GetClusterState(context.Context, *emptypb.Empty) (*ClusterState, error)
+	GetMemberList(context.Context, *GetMemberListRequest) (*GetMemberListResponse, error)
 	Follow(grpc.BidiStreamingServer[ReplicaMessage, PrimaryMessage]) error
 	SendHeartbeat(context.Context, *NodeState) (*emptypb.Empty, error)
 	mustEmbedUnimplementedPrimaryServer()
@@ -89,6 +143,18 @@ type PrimaryServer interface {
 // pointer dereference when methods are called.
 type UnimplementedPrimaryServer struct{}
 
+func (UnimplementedPrimaryServer) RegisterNode(context.Context, *RegisterNodeRequest) (*RegisterNodeResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RegisterNode not implemented")
+}
+func (UnimplementedPrimaryServer) DeregisterNode(context.Context, *DeregisterNodeRequest) (*emptypb.Empty, error) {
+	return nil, status.Error(codes.Unimplemented, "method DeregisterNode not implemented")
+}
+func (UnimplementedPrimaryServer) GetClusterState(context.Context, *emptypb.Empty) (*ClusterState, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetClusterState not implemented")
+}
+func (UnimplementedPrimaryServer) GetMemberList(context.Context, *GetMemberListRequest) (*GetMemberListResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetMemberList not implemented")
+}
 func (UnimplementedPrimaryServer) Follow(grpc.BidiStreamingServer[ReplicaMessage, PrimaryMessage]) error {
 	return status.Error(codes.Unimplemented, "method Follow not implemented")
 }
@@ -114,6 +180,78 @@ func RegisterPrimaryServer(s grpc.ServiceRegistrar, srv PrimaryServer) {
 		t.testEmbeddedByValue()
 	}
 	s.RegisterService(&Primary_ServiceDesc, srv)
+}
+
+func _Primary_RegisterNode_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RegisterNodeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PrimaryServer).RegisterNode(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Primary_RegisterNode_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PrimaryServer).RegisterNode(ctx, req.(*RegisterNodeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Primary_DeregisterNode_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeregisterNodeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PrimaryServer).DeregisterNode(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Primary_DeregisterNode_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PrimaryServer).DeregisterNode(ctx, req.(*DeregisterNodeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Primary_GetClusterState_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(emptypb.Empty)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PrimaryServer).GetClusterState(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Primary_GetClusterState_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PrimaryServer).GetClusterState(ctx, req.(*emptypb.Empty))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Primary_GetMemberList_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetMemberListRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PrimaryServer).GetMemberList(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Primary_GetMemberList_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PrimaryServer).GetMemberList(ctx, req.(*GetMemberListRequest))
+	}
+	return interceptor(ctx, in, info, handler)
 }
 
 func _Primary_Follow_Handler(srv interface{}, stream grpc.ServerStream) error {
@@ -148,6 +286,22 @@ var Primary_ServiceDesc = grpc.ServiceDesc{
 	ServiceName: "netsy.Primary",
 	HandlerType: (*PrimaryServer)(nil),
 	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "RegisterNode",
+			Handler:    _Primary_RegisterNode_Handler,
+		},
+		{
+			MethodName: "DeregisterNode",
+			Handler:    _Primary_DeregisterNode_Handler,
+		},
+		{
+			MethodName: "GetClusterState",
+			Handler:    _Primary_GetClusterState_Handler,
+		},
+		{
+			MethodName: "GetMemberList",
+			Handler:    _Primary_GetMemberList_Handler,
+		},
 		{
 			MethodName: "SendHeartbeat",
 			Handler:    _Primary_SendHeartbeat_Handler,

@@ -7,28 +7,25 @@ package clientapi
 import (
 	"context"
 
-	"github.com/netsy-dev/netsy/v2/internal/nodestate"
-	internalproto "github.com/netsy-dev/netsy/v2/internal/proto"
-
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	internalproto "github.com/netsy-dev/netsy/v2/internal/proto"
 )
 
-// MemberList returns the current cluster member list. When this node is
-// the Elector, the response is built directly from the local Elector's
-// in-memory node map. Otherwise the request is proxied to the Elector
-// via the peer connection.
+// MemberList returns the registered Nodes from the Primary's in-memory
+// node map. Replicas forward the request to the Primary over the Peer API.
 func (cs *ClientAPIServer) MemberList(ctx context.Context, _ *pb.MemberListRequest) (*pb.MemberListResponse, error) {
 	var resp *internalproto.GetMemberListResponse
 	var err error
 
-	if cs.state.Elector() == nodestate.ElectorLeader {
-		resp, err = cs.memberLister.GetMemberList(ctx, &internalproto.GetMemberListRequest{})
+	if id := cs.state.ClusterState().Primary.NodeID; id != "" && id == cs.config.NodeID {
+		resp, err = cs.primary.GetMemberList(ctx, &internalproto.GetMemberListRequest{})
 	} else {
-		client := cs.peerClients.ElectorClient()
+		client := cs.peerClients.PrimaryClient()
 		if client == nil {
-			return nil, status.Error(codes.Unavailable, "no connection to elector")
+			return nil, status.Error(codes.Unavailable, "no connection to primary")
 		}
 		resp, err = client.GetMemberList(ctx, &internalproto.GetMemberListRequest{})
 	}

@@ -12,14 +12,57 @@ import "proto/state.proto";
 
 option go_package = "github.com/netsy-dev/netsy/v2/internal/proto";
 
-// Primary service — hosted by the Primary Node for replication streaming
-// and standalone heartbeat collection from Replicas.
+// The Primary service handles Node registration, Cluster State queries,
+// Heartbeats, and replication. Replicas can open Follow streams once the
+// Primary is Active.
 service Primary {
+  rpc RegisterNode(RegisterNodeRequest) returns (RegisterNodeResponse);
+  rpc DeregisterNode(DeregisterNodeRequest) returns (google.protobuf.Empty);
+  rpc GetClusterState(google.protobuf.Empty) returns (ClusterState);
+  rpc GetMemberList(GetMemberListRequest) returns (GetMemberListResponse);
+
   rpc Follow(stream ReplicaMessage) returns (stream PrimaryMessage);
+
   rpc SendHeartbeat(NodeState) returns (google.protobuf.Empty);
 }
 
-// Initial is the first message the Primary sends on a new Follow stream,
+// RegisterNodeRequest supplies the Node's ID and advertised addresses
+// when it joins or rejoins the Cluster.
+message RegisterNodeRequest {
+  string node_id = 1;
+  string client_advertise_address = 2;
+  string peer_advertise_address = 3;
+}
+
+// RegisterNodeResponse returns the Node's stable etcd member ID and Cluster State.
+message RegisterNodeResponse {
+  uint64 member_id = 1;
+  ClusterState cluster_state = 2;
+}
+
+// DeregisterNodeRequest is sent by a Node during graceful shutdown.
+message DeregisterNodeRequest {
+  string node_id = 1;
+}
+
+// GetMemberListRequest asks the Primary for the current Cluster membership.
+message GetMemberListRequest {}
+
+// GetMemberListResponse lists all registered Nodes with their stable etcd
+// member IDs and advertised addresses.
+message GetMemberListResponse {
+  repeated MemberEntry members = 1;
+}
+
+// MemberEntry pairs a Node's stable etcd member ID with its advertised addresses.
+message MemberEntry {
+  string node_id = 1;
+  uint64 member_id = 2;
+  string client_advertise_address = 3;
+  string peer_advertise_address = 4;
+}
+
+// Initial follows any missed Records on a new Follow stream,
 // providing the Replica with the current committed and compaction revisions.
 message Initial {
   int64 committed_revision = 1;

@@ -108,7 +108,7 @@ func setupSuite() error {
 	}
 
 	suite.certsDir = filepath.Join(suite.root, "certs")
-	cmd := exec.Command(filepath.Join(repoRoot, "scripts", "dev", "certs.sh"), "3")
+	cmd := exec.Command(filepath.Join(repoRoot, "scripts", "dev", "certs.sh"), "5")
 	cmd.Env = append(os.Environ(), "NETSY_CERTS_DIR="+suite.certsDir)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("certs.sh: %w\n%s", err, out)

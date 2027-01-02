@@ -390,14 +390,14 @@ const selectRecordColumns = "SELECT " +
 	"replicated_at " +
 	"FROM records "
 
-// ReplayRows pins one SQLite read snapshot for the replay/live handoff.
-type ReplayRows struct {
+// CatchUpRows keeps a consistent view of committed Records during Replica catch-up.
+type CatchUpRows struct {
 	rows  *sql.Rows
 	ready bool
 }
 
 // FindRecordsByRevisionRange pins a snapshot of the requested revisions in ascending order.
-func (db *database) FindRecordsByRevisionRange(ctx context.Context, startExclusive, endInclusive int64) (*ReplayRows, error) {
+func (db *database) FindRecordsByRevisionRange(ctx context.Context, startExclusive, endInclusive int64) (*CatchUpRows, error) {
 	rows, err := db.conn.QueryContext(ctx, selectRecordColumns+"WHERE revision > ? AND revision <= ? ORDER BY revision", startExclusive, endInclusive)
 	if err != nil {
 		return nil, err
@@ -408,11 +408,11 @@ func (db *database) FindRecordsByRevisionRange(ctx context.Context, startExclusi
 		_ = rows.Close()
 		return nil, err
 	}
-	return &ReplayRows{rows: rows, ready: ready}, nil
+	return &CatchUpRows{rows: rows, ready: ready}, nil
 }
 
 // Next returns the next record in revision order, or sql.ErrNoRows at the end.
-func (r *ReplayRows) Next() (*proto.Record, error) {
+func (r *CatchUpRows) Next() (*proto.Record, error) {
 	if !r.ready {
 		if err := r.rows.Err(); err != nil {
 			return nil, err
@@ -424,8 +424,8 @@ func (r *ReplayRows) Next() (*proto.Record, error) {
 	return record, err
 }
 
-// Close releases the replay snapshot.
-func (r *ReplayRows) Close() error { return r.rows.Close() }
+// Close releases the SQLite snapshot.
+func (r *CatchUpRows) Close() error { return r.rows.Close() }
 
 // FindRecordByRev returns the record at rev, or sql.ErrNoRows if it is missing.
 func (db *database) FindRecordByRev(rev int64) (record *proto.Record, err error) {

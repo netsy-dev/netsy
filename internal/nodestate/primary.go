@@ -15,7 +15,7 @@ const (
 )
 
 // validPrimaryTransitions defines the set of allowed state changes.
-// Replica -> Starting: elected by the Elector
+// Replica -> Starting: won the election
 // Starting -> Active: preflight checks complete
 // Starting -> Replica: superseded by a new election before becoming active
 // Starting -> Draining: shutdown signal received during preflight

@@ -68,7 +68,7 @@ func (cs *ClientAPIServer) forwardTxn(ctx context.Context, r *pb.TxnRequest) (*p
 // directly for local requests and via the PeerKVServer for proxied
 // requests from Replicas.
 func (cs *ClientAPIServer) ApplyTxn(ctx context.Context, r *pb.TxnRequest) (resp *pb.TxnResponse, err error) {
-	inserted, resp, err := cs.peerServer.LeaderTxn(ctx, r)
+	inserted, resp, err := cs.primary.LeaderTxn(ctx, r)
 	// If any type of error occurs, logs and then always return well-formed error response
 	if err != nil {
 		if errors.Is(err, localdb.ErrCompareRevisionFailed) ||

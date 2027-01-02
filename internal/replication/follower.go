@@ -49,8 +49,8 @@ type Follower struct {
 	requireInitialSync  bool
 	initialSyncWaiterCh chan error
 
-	streamReady atomic.Bool
-	done        chan struct{}
+	readyTerm atomic.Uint64 // Zero until the Replica receives Initial on the current stream.
+	done      chan struct{}
 
 	metrics           *Metrics
 	compactionMetrics *metrics.CompactionMetrics
@@ -90,8 +90,7 @@ func NewFollower(
 }
 
 // RequireInitialSync marks the next Start call as a bootstrap start that must
-// not return until the follower has either received the Primary's Initial
-// message or reported why initial synchronization did not complete.
+// not return until the Replica catches up or reports why it couldn't.
 func (f *Follower) RequireInitialSync() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -158,8 +157,19 @@ func (f *Follower) Stop() {
 	f.logger.Info("follower stopped")
 }
 
-// CaughtUp reports whether replay completed on the active ordered stream.
-func (f *Follower) CaughtUp() bool { return f.streamReady.Load() }
+// CaughtUp reports whether the Replica has caught up on a Follow stream
+// for the Active Primary's current term.
+func (f *Follower) CaughtUp() bool {
+	term := f.readyTerm.Load()
+	cs := f.state.ClusterState()
+	return term != 0 && term == cs.PrimaryTerm && cs.PrimaryState == nodestate.PrimaryActive
+}
+
+// currentPrimary rejects stale streams even if a new term has the same Node ID.
+func (f *Follower) currentPrimary(cs nodestate.ClusterState) bool {
+	now := f.state.ClusterState()
+	return now.PrimaryState == nodestate.PrimaryActive && now.PrimaryTerm == cs.PrimaryTerm && now.Primary.NodeID == cs.Primary.NodeID
+}
 
 // run is the internal reconnect loop.
 func (f *Follower) run(ctx context.Context) {
@@ -182,7 +192,7 @@ func (f *Follower) connectAndFollow(ctx context.Context) error {
 	cs := f.state.ClusterState()
 
 	// Skip if no Primary, or if this node is the Primary.
-	if cs.Primary.NodeID == "" || cs.Primary.NodeID == f.nodeID {
+	if cs.Primary.NodeID == "" || cs.Primary.NodeID == f.nodeID || cs.PrimaryState != nodestate.PrimaryActive || cs.PrimaryTerm == 0 {
 		f.finishInitialSync(ErrNoRemotePrimary)
 		return nil
 	}
@@ -194,28 +204,37 @@ func (f *Follower) connectAndFollow(ctx context.Context) error {
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	resume := strconv.FormatInt(f.state.Committed(), 10)
-	stream, err := client.Follow(metadata.AppendToOutgoingContext(ctx, "netsy-resume-after", resume))
+	// Recv can block indefinitely on an idle, superseded stream.
+	go func() {
+		ticker := time.NewTicker(reconnectDelay)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if !f.currentPrimary(cs) {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	streamCtx := metadata.AppendToOutgoingContext(ctx,
+		"netsy-resume-after", strconv.FormatInt(f.state.Committed(), 10),
+		"netsy-primary-term", strconv.FormatUint(cs.PrimaryTerm, 10))
+	stream, err := client.Follow(streamCtx)
 	if err != nil {
 		return err
 	}
-	header, err := stream.Header()
-	if err != nil {
-		return err
-	}
-	if ack := header.Get("netsy-resume-after"); len(ack) != 1 || ack[0] != resume {
-		return fmt.Errorf("primary did not acknowledge Follow replay from %s", resume)
-	}
 
-	f.logger.Info("follow stream established", "primary", cs.Primary.NodeID)
-
-	defer f.streamReady.Store(false)
-	return f.processStream(stream)
+	defer f.readyTerm.Store(0)
+	return f.processStream(ctx, stream, cs)
 }
 
-// processStream handles replay and subsequent live updates on one stream.
-func (f *Follower) processStream(stream proto.Primary_FollowClient) error {
-	replaying := true
+// processStream handles catch-up and subsequent live updates on one stream.
+func (f *Follower) processStream(ctx context.Context, stream proto.Primary_FollowClient, cs nodestate.ClusterState) error {
+	catchingUp := true
 	received := f.state.Committed()
 	for {
 		msg, err := stream.Recv()
@@ -226,18 +245,28 @@ func (f *Follower) processStream(stream proto.Primary_FollowClient) error {
 			return err
 		}
 
+		if ctx.Err() != nil || !f.currentPrimary(cs) {
+			return context.Canceled
+		}
+
 		switch payload := msg.Payload.(type) {
 		case *proto.PrimaryMessage_Initial:
-			if !replaying || received != payload.Initial.GetCommittedRevision() {
-				return fmt.Errorf("incomplete replay: received %d, initial %d", received, payload.Initial.GetCommittedRevision())
+			if !catchingUp {
+				return fmt.Errorf("duplicate Initial")
 			}
-			if err := f.handleInitial(payload.Initial); err != nil {
+			if want := payload.Initial.GetCommittedRevision(); received != want {
+				return fmt.Errorf("incomplete catch-up: received %d, want %d", received, want)
+			}
+			if err := f.handleCaughtUp(ctx, cs, payload.Initial); err != nil {
+				if errors.Is(err, context.Canceled) {
+					return err
+				}
 				f.finishInitialSync(err)
 				return err
 			}
-			f.streamReady.Store(true)
+			f.readyTerm.Store(cs.PrimaryTerm)
 			f.finishInitialSync(nil)
-			replaying = false
+			catchingUp = false
 
 		case *proto.PrimaryMessage_Record:
 			rev := payload.Record.GetRevision()
@@ -248,25 +277,33 @@ func (f *Follower) processStream(stream proto.Primary_FollowClient) error {
 			if _, err := f.db.ReplicateTentativeRecord(payload.Record, committed); err != nil {
 				return err
 			}
+			if ctx.Err() != nil || !f.currentPrimary(cs) {
+				return context.Canceled
+			}
 			received = rev
-			// Every replayed record is committed, so confirm it now: a
-			// stream evicted mid-replay then resumes after it.
-			if replaying {
+			// Records sent during catch-up are already committed. Confirm each
+			// one now so a new stream can resume where this one stopped.
+			if catchingUp {
 				f.publishCommitted(rev)
-			} else if err := f.sendReceipt(stream, rev); err != nil {
+			} else if err := f.sendReceipt(ctx, stream, cs, rev); err != nil {
 				return err
 			}
 
 		case *proto.PrimaryMessage_Commit:
-			if replaying || payload.Commit != received || received != f.state.Committed()+1 {
+			if catchingUp || payload.Commit != received || received != f.state.Committed()+1 {
 				return fmt.Errorf("commit %d without matching record", payload.Commit)
 			}
 			f.publishCommitted(payload.Commit)
 
 		case *proto.PrimaryMessage_Compact:
+			if catchingUp {
+				return fmt.Errorf("received compact before Initial")
+			}
 			if err := f.handleCompact(payload.Compact); err != nil {
 				return err
 			}
+		default:
+			return fmt.Errorf("missing or unknown PrimaryMessage payload")
 		}
 	}
 }
@@ -282,46 +319,59 @@ func (f *Follower) finishInitialSync(err error) {
 	}
 }
 
-// handleInitial publishes the replayed prefix and compaction floor.
-func (f *Follower) handleInitial(initial *proto.Initial) error {
-	if initial.GetCompactionRevision() > 0 {
-		if err := f.db.PersistCompactionRevision(initial.GetCompactionRevision()); err != nil {
+// handleCaughtUp saves the Compaction Revision before live replication starts.
+func (f *Follower) handleCaughtUp(ctx context.Context, cs nodestate.ClusterState, caughtUp *proto.Initial) error {
+	if caughtUp.GetCompactionRevision() > 0 {
+		if err := f.db.PersistCompactionRevision(caughtUp.GetCompactionRevision()); err != nil {
 			return err
 		}
 	}
 
-	f.state.SetCompaction(initial.GetCompactionRevision())
-	f.publishCommitted(initial.GetCommittedRevision())
+	if ctx.Err() != nil || !f.currentPrimary(cs) {
+		return context.Canceled
+	}
+	f.state.SetCompaction(caughtUp.GetCompactionRevision())
+	f.publishCommitted(caughtUp.GetCommittedRevision())
 
-	f.logger.Info("received initial",
-		"committed_revision", initial.GetCommittedRevision(),
-		"compaction_revision", initial.GetCompactionRevision(),
+	f.logger.Info("replica caught up",
+		"primary", cs.Primary.NodeID,
+		"committed_revision", caughtUp.GetCommittedRevision(),
+		"compaction_revision", caughtUp.GetCompactionRevision(),
 	)
 
 	return nil
 }
 
 // sendReceipt acknowledges a live record after it is durable locally.
-func (f *Follower) sendReceipt(stream proto.Primary_FollowClient, revision int64) error {
-	receipt := &proto.ReplicaMessage{
+func (f *Follower) sendReceipt(ctx context.Context, stream proto.Primary_FollowClient, cs nodestate.ClusterState, revision int64) error {
+	msg := &proto.ReplicaMessage{
 		Revision:  revision,
 		Heartbeat: f.heartbeatSender.BuildNodeState(),
 	}
 
-	if err := stream.Send(receipt); err != nil {
+	if ctx.Err() != nil || !f.currentPrimary(cs) {
+		return context.Canceled
+	}
+	if err := stream.Send(msg); err != nil {
 		f.logger.Warn("failed to send receipt",
 			"attempt", 1,
-			"revision", receipt.GetRevision(),
+			"revision", msg.GetRevision(),
 			"error", err,
 		)
 
+		if ctx.Err() != nil || !f.currentPrimary(cs) {
+			return context.Canceled
+		}
 		if f.retryMetrics != nil {
 			f.retryMetrics.Inc("receipt_send")
 		}
-		if err := stream.Send(receipt); err != nil {
+		if err := stream.Send(msg); err != nil {
+			if ctx.Err() != nil || !f.currentPrimary(cs) {
+				return context.Canceled
+			}
 			f.logger.Warn("failed to send receipt",
 				"attempt", 2,
-				"revision", receipt.GetRevision(),
+				"revision", msg.GetRevision(),
 				"error", err,
 			)
 			f.degradeSelf("receipt send failed after retry", err)
@@ -329,6 +379,9 @@ func (f *Follower) sendReceipt(stream proto.Primary_FollowClient, revision int64
 		}
 	}
 
+	if ctx.Err() != nil || !f.currentPrimary(cs) {
+		return context.Canceled
+	}
 	f.heartbeatSender.MarkReceiptSent()
 	if f.metrics != nil {
 		f.metrics.ReceiptAge.MarkSent()

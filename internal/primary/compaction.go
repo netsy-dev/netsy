@@ -46,7 +46,7 @@ func (s *Server) RunCompactionScheduler(ctx context.Context) {
 // the global minimum, and if the revision has advanced, runs the
 // compaction notice/confirmation protocol.
 func (s *Server) runCompactionCycle(ctx context.Context) {
-	if err := s.requireActivePrimary(); err != nil {
+	if s.requireActivePrimary() != nil || s.CheckWriteLease() != nil {
 		return
 	}
 
@@ -136,6 +136,9 @@ func (s *Server) runCompactionProtocol(ctx context.Context, registrations []disc
 	for _, reg := range registrations {
 		var confirmed bool
 		for attempt := 1; attempt <= 2; attempt++ {
+			if s.CheckWriteLease() != nil {
+				return
+			}
 			if attempt > 1 && s.retryMetrics != nil {
 				s.retryMetrics.Inc("compaction_confirmation")
 			}
@@ -169,6 +172,9 @@ func (s *Server) runCompactionProtocol(ctx context.Context, registrations []disc
 				s.metrics.CompactionConfirmFailures.WithLabelValues("node_rejected").Inc()
 			}
 			for _, addr := range confirmedAddrs {
+				if s.CheckWriteLease() != nil {
+					return
+				}
 				rollbackCtx, cancel := context.WithTimeout(ctx, compactionNoticeTimeout)
 				_, err := s.peerClients.SendCompactionNotice(rollbackCtx, addr, previousCompaction)
 				cancel()
@@ -184,6 +190,9 @@ func (s *Server) runCompactionProtocol(ctx context.Context, registrations []disc
 	}
 
 	// All nodes confirmed — persist and broadcast.
+	if s.CheckWriteLease() != nil {
+		return
+	}
 	if err := s.db.PersistCompactionRevision(compactionRevision); err != nil {
 		s.logger.Error("compaction cycle: failed to persist compaction revision locally",
 			"compaction_revision", compactionRevision,
@@ -192,6 +201,9 @@ func (s *Server) runCompactionProtocol(ctx context.Context, registrations []disc
 		return
 	}
 
+	if s.CheckWriteLease() != nil {
+		return
+	}
 	s.state.SetCompaction(compactionRevision)
 	s.BroadcastCompact(compactionRevision)
 
@@ -204,7 +216,11 @@ func (s *Server) runCompactionProtocol(ctx context.Context, registrations []disc
 		"duration_ms", time.Since(compactionStart).Milliseconds(),
 	)
 
-	go s.executeCompaction(compactionRevision)
+	s.workers.Go(func() {
+		if s.CheckWriteLease() == nil {
+			s.executeCompaction(compactionRevision)
+		}
+	})
 }
 
 // executeCompaction runs the actual data compaction asynchronously.

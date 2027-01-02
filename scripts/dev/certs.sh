@@ -17,7 +17,7 @@
 #   File                              CN             URI SAN                                      Purpose
 #   ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 #   ca.crt / ca.key                   dev-cluster    —                                            Cluster CA (signs all certs)
-#   dev-node-N/server.crt / .key      dev-node-N     netsy://dev-cluster/peer/dev-node-N          Node gRPC server (Client, Peer, election APIs)
+#   dev-node-N/server.crt / .key      dev-node-N     netsy://dev-cluster/peer/dev-node-N          Client and Peer gRPC, s3lect HTTPS
 #   dev-node-N/peer.crt / .key        dev-node-N     netsy://dev-cluster/peer/dev-node-N          Node connecting to other Nodes' Peer API
 #   client.crt / .key                 etcd-client    netsy://dev-cluster/client/etcd-client       External tools (etcdctl, kube-apiserver)
 #   service-account.key               —              —                                            Kubernetes service account signing key

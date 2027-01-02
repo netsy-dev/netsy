@@ -2,45 +2,47 @@
 // Copyright The Netsy Authors
 // SPDX-License-Identifier: Apache-2.0
 
-package elector
+package primary
 
 import (
 	"bufio"
 	"bytes"
 	"context"
-	"log/slog"
 	"testing"
 	"time"
+
+	"github.com/podplane/adapters/storage"
+	"github.com/podplane/adapters/storage/memory"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/netsy-dev/netsy/v2/internal/datafile"
 	"github.com/netsy-dev/netsy/v2/internal/datastore"
 	"github.com/netsy-dev/netsy/v2/internal/discovery"
-	"github.com/netsy-dev/netsy/v2/internal/nodestate"
 	"github.com/netsy-dev/netsy/v2/internal/proto"
-	"github.com/podplane/adapters/storage"
-	"github.com/podplane/adapters/storage/memory"
-	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-func TestBootstrapFirstElectorPromotesBootstrapSnapshotBeforeMembersFile(t *testing.T) {
+// TestBootstrapFirstPrimaryPromotesBootstrapSnapshotBeforeMembersFile checks
+// that the first Primary saves the bootstrap snapshot in snapshots/.
+func TestBootstrapFirstPrimaryPromotesBootstrapSnapshotBeforeMembersFile(t *testing.T) {
 	store := &memory.Bucket{}
-	snapshotData := marshalElectorTestSnapshot(t, []*proto.Record{
-		electorTestRecord(1),
-		electorTestRecord(2),
+	snapshotData := marshalPrimaryTestSnapshot(t, []*proto.Record{
+		primaryTestRecord(1),
+		primaryTestRecord(2),
 	})
-	if _, err := storage.PutBytes(context.Background(), store, datastore.BootstrapSnapshotKey, snapshotData); err != nil {
+	if _, err := storage.PutBytes(t.Context(), store, datastore.BootstrapSnapshotKey, snapshotData); err != nil {
 		t.Fatalf("Put(%s) error = %v", datastore.BootstrapSnapshotKey, err)
 	}
 
-	srv := newBootstrapTestServer(store)
-	if err := srv.Bootstrap(context.Background()); err != nil {
-		t.Fatalf("Bootstrap() error = %v", err)
+	srv := newElectionTestServer(t, "test-node")
+	srv.storageClient = store
+	if err := srv.bootstrap(t.Context(), discovery.NodeRegistration{NodeID: "test-node", PeerAdvertiseAddress: "test:2381"}); err != nil {
+		t.Fatalf("bootstrap() error = %v", err)
 	}
 
 	if _, err := discovery.ReadMembersFile(context.Background(), store); err != nil {
 		t.Fatalf("ReadMembersFile() error = %v", err)
 	}
-	promoted, _, err := storage.ReadAll(context.Background(), store, datastore.SnapshotKey(2))
+	promoted, _, err := storage.ReadAll(t.Context(), store, datastore.SnapshotKey(2))
 	if err != nil {
 		t.Fatalf("Get(promoted snapshot) error = %v", err)
 	}
@@ -49,40 +51,30 @@ func TestBootstrapFirstElectorPromotesBootstrapSnapshotBeforeMembersFile(t *test
 	}
 }
 
-func TestBootstrapFirstElectorDoesNotWriteMembersFileWhenBootstrapSnapshotInvalid(t *testing.T) {
+// TestBootstrapFirstPrimaryDoesNotWriteMembersFileWhenBootstrapSnapshotInvalid
+// checks that an invalid snapshot leaves the Cluster uninitialised.
+func TestBootstrapFirstPrimaryDoesNotWriteMembersFileWhenBootstrapSnapshotInvalid(t *testing.T) {
 	store := &memory.Bucket{}
-	_, chunkData, err := datastore.MarshalChunk(electorTestRecord(1), "node-a")
+	_, chunkData, err := datastore.MarshalChunk(primaryTestRecord(1), "node-a")
 	if err != nil {
 		t.Fatalf("MarshalChunk() error = %v", err)
 	}
-	if _, err := storage.PutBytes(context.Background(), store, datastore.BootstrapSnapshotKey, chunkData); err != nil {
+	if _, err := storage.PutBytes(t.Context(), store, datastore.BootstrapSnapshotKey, chunkData); err != nil {
 		t.Fatalf("Put(%s) error = %v", datastore.BootstrapSnapshotKey, err)
 	}
 
-	srv := newBootstrapTestServer(store)
-	if err := srv.Bootstrap(context.Background()); err == nil {
-		t.Fatal("Bootstrap() succeeded with invalid bootstrap snapshot")
+	srv := newElectionTestServer(t, "test-node")
+	srv.storageClient = store
+	if err := srv.bootstrap(t.Context(), discovery.NodeRegistration{NodeID: "test-node", PeerAdvertiseAddress: "test:2381"}); err == nil {
+		t.Fatal("bootstrap() succeeded with invalid bootstrap snapshot")
 	}
 	if _, err := discovery.ReadMembersFile(context.Background(), store); err == nil {
 		t.Fatal("members.json was written despite invalid bootstrap snapshot")
 	}
 }
 
-func newBootstrapTestServer(store storage.Bucket) *Server {
-	state := nodestate.New(slog.Default())
-	return NewServer(
-		slog.Default(),
-		"test-cluster",
-		store,
-		state,
-		time.Second,
-		0,
-		2,
-		"", 0, nil, 0, 0, nil, nil, nil,
-	)
-}
-
-func marshalElectorTestSnapshot(t *testing.T, records []*proto.Record) []byte {
+// marshalPrimaryTestSnapshot encodes Records as a bootstrap Snapshot.
+func marshalPrimaryTestSnapshot(t *testing.T, records []*proto.Record) []byte {
 	t.Helper()
 
 	var buf bytes.Buffer
@@ -102,7 +94,8 @@ func marshalElectorTestSnapshot(t *testing.T, records []*proto.Record) []byte {
 	return buf.Bytes()
 }
 
-func electorTestRecord(revision int64) *proto.Record {
+// primaryTestRecord builds a Record with the reserved _netsy key at Revision 1.
+func primaryTestRecord(revision int64) *proto.Record {
 	key := string([]byte{byte('a' + revision)})
 	if revision == 1 {
 		key = "_netsy"

@@ -6,13 +6,13 @@ description: "Example systemd unit file"
 
 # Systemd
 
-To run Netsy as a systemd service:
+Enable a service that [waits for clock synchronization](operations.md#keep-clocks-in-sync) before starting Netsy. The `time-sync.target` ordering below relies on it.
 
 ```
 [Unit]
 Description=Netsy
 Wants=network-online.target
-After=network-online.target
+After=network-online.target time-sync.target
 [Service]
 Type=exec
 Restart=always

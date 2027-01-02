@@ -79,9 +79,8 @@ This rebuilds the binary and restarts all Netsy instances managed by Overmind.
 
 ### Cluster Formation
 
-Netsy uses object-storage-based service discovery. Each node registers itself
-by writing to `nodes/{node_id}.json` in S3, and the Elector bootstraps
-membership by scanning the `nodes/` prefix. There is no static peer list.
+Nodes register with the Primary, which writes `nodes/{node_id}.json` in S3.
+The next Primary reads `nodes/` to find the registered Nodes. There's no fixed list of Peers.
 
 This means multi-node local dev forms a cluster automatically, as long as
 each instance has a unique `node_id`, unique advertise addresses, and matching
@@ -170,10 +169,8 @@ rm -rf temp/dev-s3/
 
 ## End-to-End Tests
 
-`make e2e` builds Netsy and runs the end-to-end tests in `test/e2e/` against
-real Netsy processes, on 1-node clusters (sync object storage writes) and
-3-node clusters (quorum writes with batched chunks), and takes under a
-minute. It needs [SeaweedFS](https://github.com/seaweedfs/seaweedfs) (`weed`)
+`make e2e` builds Netsy and runs the end-to-end tests in `test/e2e/` on
+Clusters of 1, 3 and 5 Nodes. It needs [SeaweedFS](https://github.com/seaweedfs/seaweedfs) (`weed`)
 on your `PATH`; `mise install` installs the version pinned in `mise.toml`.
 
 ```

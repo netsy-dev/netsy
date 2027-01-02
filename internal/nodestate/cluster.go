@@ -11,18 +11,15 @@ type NodeInfo struct {
 	PeerAdvertiseAddr string
 }
 
-// ClusterState holds the current Elector, Primary, and registered node
-// count as seen by this Node. It is pushed by the Elector to all Nodes
-// whenever the Elector or Primary role changes, and returned in
-// RegisterNode and GetClusterState responses. ElectorTerm is the s3lect
-// term the Elector holds; Nodes reject pushes with a lower one, and 0 means
-// the Elector didn't send one.
+// ClusterState holds the Primary and registered Node count as seen by this
+// Node. The Primary sends it on registration and pushes updates when it
+// starts and becomes Active. PrimaryTerm identifies the s3lect term so
+// Nodes can reject delayed updates from a previous Primary.
 type ClusterState struct {
-	Elector     NodeInfo
-	ElectorTerm uint64
-	Primary     NodeInfo
-	PrimaryTerm uint64
-	NodeCount   int
+	Primary      NodeInfo
+	PrimaryTerm  uint64
+	NodeCount    int
+	PrimaryState PrimaryState // last state announced by the Primary
 }
 
 // ClusterState returns a copy of the current ClusterState.
@@ -32,47 +29,30 @@ func (s *State) ClusterState() ClusterState {
 	return s.cluster
 }
 
-// SetClusterState replaces the current ClusterState.
-func (s *State) SetClusterState(cs ClusterState) {
+// SetClusterState returns false for an older term, a conflicting Primary
+// or an invalid state transition within the same term.
+func (s *State) SetClusterState(cs ClusterState) bool {
 	s.mu.Lock()
+	current := s.cluster
+	if cs.PrimaryTerm < current.PrimaryTerm || (cs.PrimaryTerm == current.PrimaryTerm &&
+		current.Primary.NodeID != "" && cs.Primary.NodeID != current.Primary.NodeID) {
+		s.mu.Unlock()
+		return false
+	}
+	// A delayed reply must not undo a newer announcement in the same term.
+	if cs.PrimaryTerm == current.PrimaryTerm && current.PrimaryState != "" &&
+		cs.PrimaryState != current.PrimaryState && !validPrimaryTransition(current.PrimaryState, cs.PrimaryState) {
+		s.mu.Unlock()
+		return false
+	}
 	s.cluster = cs
 	s.mu.Unlock()
 
 	s.logger.Info("cluster_state_updated",
-		"elector_node_id", cs.Elector.NodeID,
-		"elector_peer_addr", cs.Elector.PeerAdvertiseAddr,
-		"elector_term", cs.ElectorTerm,
+		"primary_state", cs.PrimaryState,
 		"primary_node_id", cs.Primary.NodeID,
 		"primary_term", cs.PrimaryTerm,
 		"primary_peer_addr", cs.Primary.PeerAdvertiseAddr,
 	)
-}
-
-// SetClusterElector records which Node is the Elector, and the s3lect term
-// it holds. It stores what it is given, even a lower term than before:
-// rejecting pushes from replaced Electors is ElectorGuard's job, and this
-// is only this Node's copy of what the accepted Elector said.
-func (s *State) SetClusterElector(elector NodeInfo, term uint64) {
-	s.mu.Lock()
-	s.cluster.Elector = elector
-	s.cluster.ElectorTerm = term
-	s.mu.Unlock()
-
-	s.logger.Info("cluster_state_updated",
-		"elector_node_id", elector.NodeID,
-		"elector_peer_addr", elector.PeerAdvertiseAddr,
-		"elector_term", term,
-	)
-}
-
-// SetClusterPrimary updates only the Primary in the ClusterState.
-func (s *State) SetClusterPrimary(primary NodeInfo) {
-	s.mu.Lock()
-	s.cluster.Primary = primary
-	s.mu.Unlock()
-
-	s.logger.Info("cluster_state_updated",
-		"primary_node_id", primary.NodeID,
-		"primary_peer_addr", primary.PeerAdvertiseAddr,
-	)
+	return true
 }

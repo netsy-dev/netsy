@@ -6,6 +6,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	grpc_prometheus "github.com/grpc-ecosystem/go-grpc-prometheus"
+	"github.com/podplane/adapters/storage"
 
 	"github.com/netsy-dev/netsy/v2/internal/bootstrap"
 	"github.com/netsy-dev/netsy/v2/internal/buildvars"
@@ -23,7 +25,6 @@ import (
 	"github.com/netsy-dev/netsy/v2/internal/config"
 	"github.com/netsy-dev/netsy/v2/internal/datastore"
 	"github.com/netsy-dev/netsy/v2/internal/discovery"
-	"github.com/netsy-dev/netsy/v2/internal/elector"
 	"github.com/netsy-dev/netsy/v2/internal/healthserver"
 	"github.com/netsy-dev/netsy/v2/internal/heartbeat"
 	"github.com/netsy-dev/netsy/v2/internal/localdb"
@@ -82,11 +83,10 @@ func NewRootCmd() *cobra.Command {
 		// Capture start time early for Primary leader election tie-breaking.
 		startTime := time.Now().Unix()
 
-		// Register signal handler early so signals during startup are
-		// captured in the buffered channel and handled once we reach
-		// the select loop.
-		sigCh := make(chan os.Signal, 1)
-		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+		// Register early so SIGINT and SIGTERM can interrupt startup
+		// even before we reach the main select loop.
+		shutdown, stopSignals := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
+		defer stopSignals()
 
 		// Define flags which can be used to override env vars
 		flags := config.FlagOverrides{
@@ -141,12 +141,7 @@ func NewRootCmd() *cobra.Command {
 		// Add cluster_id and node_id as default attributes on all log entries.
 		filteredLogger = filteredLogger.With("cluster_id", c.ClusterID, "node_id", c.NodeID)
 
-		for _, d := range c.DeprecatedSettings() {
-			filteredLogger.Warn("deprecated config setting, will be removed in v2.0.0",
-				"key", d.Key, "replacement", d.Replacement)
-		}
-
-		// Initialise node state (Loading / Follower / Replica)
+		// Initialise node state (Loading / Replica)
 		state := nodestate.New(filteredLogger)
 
 		// Create Prometheus registry and always-on metrics.
@@ -175,26 +170,20 @@ func NewRootCmd() *cobra.Command {
 			reg.MustRegister(c)
 		}
 
-		// Create role groups for Primary, Elector, and Replica metrics.
+		// Create role groups for Primary and Replica metrics.
 		primaryGroup := metrics.NewRoleGroup(func() bool {
 			ps := state.Primary()
 			return ps == nodestate.PrimaryStarting || ps == nodestate.PrimaryActive || ps == nodestate.PrimaryDraining
-		})
-		electorGroup := metrics.NewRoleGroup(func() bool {
-			return state.Elector() == nodestate.ElectorLeader
 		})
 		replicaGroup := metrics.NewRoleGroup(func() bool {
 			return state.Primary() == nodestate.PrimaryReplica
 		})
 		reg.MustRegister(primaryGroup)
-		reg.MustRegister(electorGroup)
 		reg.MustRegister(replicaGroup)
 
 		// Create per-package metrics and register them with role groups.
 		primaryMetrics := primary.NewMetrics()
 		primaryGroup.Add(primaryMetrics.Collectors()...)
-		electorMetrics := elector.NewMetrics()
-		electorGroup.Add(electorMetrics.Collectors()...)
 		clientMetrics := clientapi.NewMetrics()
 		for _, col := range clientMetrics.AlwaysOnCollectors() {
 			reg.MustRegister(col)
@@ -252,17 +241,25 @@ func NewRootCmd() *cobra.Command {
 			jitterWaitThenExit(filteredLogger)
 		}
 
-		// Create root context for all background services
+		// Interrupt registration and catch-up on shutdown. Once serving, keep
+		// background services alive until the Primary has drained.
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
+		interruptBootstrap := context.AfterFunc(shutdown, cancel)
 
 		// Create object storage client.
-		storageClient, storageCleanup, err := datastore.OpenBucket(ctx, c.Storage)
+		storageClient, storageCleanup, err := datastore.OpenBucket(shutdown, c.Storage)
 		if err != nil {
 			filteredLogger.Error("Failed to create storage client", "error", err)
 			os.Exit(1)
 		}
 		defer storageCleanup()
+
+		electionStore, err := primary.OpenElectionStore(shutdown, storageClient)
+		if err != nil {
+			filteredLogger.Error("Failed to open election store", "error", err)
+			jitterWaitThenExit(filteredLogger)
+		}
 
 		// Instantiate database
 		db := localdb.New(fmt.Sprintf("%s/db.sqlite3", c.DataDir))
@@ -311,8 +308,6 @@ func NewRootCmd() *cobra.Command {
 			peerManager,
 			watchManager,
 			primaryMetrics,
-			c.HeartbeatInterval.Duration,
-			c.Replication.DegradationCount,
 			compactionMetrics,
 			retryMetrics,
 			storageMetrics,
@@ -323,25 +318,11 @@ func NewRootCmd() *cobra.Command {
 		}
 		primarySrv.AttachCleaner(cleaner)
 
-		// Start elector — s3lect election, health server, and elector service.
-		// Created after DB and peer manager so all election dependencies are
-		// available at construction time, and before the client API server so
-		// the Elector server can be wired in as the local member lister.
-		electionRunner, err := elector.New(
-			filteredLogger, c, state, storageClient, tlsFiles.ServerCert,
-			startTime, db, peerManager, retryMetrics,
-		)
+		electionRunner, err := primarySrv.NewElection(filteredLogger, electionStore, tlsFiles.ServerCert, startTime)
 		if err != nil {
 			filteredLogger.Error("Failed to create election runner", "error", err)
 			jitterWaitThenExit(filteredLogger)
 		}
-		electionRunner.SetMetrics(electorMetrics)
-		if err := electionRunner.Start(ctx); err != nil {
-			filteredLogger.Error("Failed to start election runner", "error", err)
-			jitterWaitThenExit(filteredLogger)
-		}
-		defer electionRunner.Stop(ctx)
-		filteredLogger.Info("starting election (https) server...", "addr", c.BindElection)
 
 		// Construct the client API server before bootstrap so its watch
 		// notifier can be used by the replication follower, but do not
@@ -360,55 +341,18 @@ func NewRootCmd() *cobra.Command {
 		}
 		gopts = append(gopts, grpc.Creds(credentials.NewTLS(tlsConfigClientAPI)))
 		grpcServer := grpc.NewServer(gopts...)
-		clientApiServer := clientapi.NewServer(filteredLogger, c, db, grpcServer, primarySrv, peerManager, watchManager, state, electionRunner.ElectorServer(), clientMetrics)
-
-		// Wait for first election cycle to know the current Elector
-		electionStatus, err := electionRunner.WaitForFirstElection(ctx)
-		if err != nil {
-			filteredLogger.Error("Failed to complete first elector leader election cycle", "error", err)
-			jitterWaitThenExit(filteredLogger)
-		}
-		filteredLogger.Info("first elector leader election cycle complete",
-			"is_leader", electionStatus.IsLeader,
-			"leader_id", electionStatus.LeaderID,
-			"leader_addr", electionStatus.LeaderAddr,
-		)
-
-		// s3lect returns the Elector's election-health address; peer RPCs must
-		// use the node's peer advertise address from service discovery instead.
-		electorPeerAddr := c.AdvertisePeer
-		if electionStatus.LeaderID != c.NodeID {
-			reg, err := discovery.ReadNodeRegistration(ctx, storageClient, electionStatus.LeaderID)
-			if err != nil {
-				filteredLogger.Error("Failed to resolve elector peer address from service discovery",
-					"leader_id", electionStatus.LeaderID,
-					"error", err,
-				)
-				jitterWaitThenExit(filteredLogger)
-			}
-			electorPeerAddr = reg.PeerAdvertiseAddress
-			state.SetClusterElector(nodestate.NodeInfo{NodeID: electionStatus.LeaderID, PeerAdvertiseAddr: electorPeerAddr}, electionStatus.Term)
-		}
-
-		// Wire local Elector server for self-elector heartbeat delivery.
-		peerManager.SetLocalElectorServer(electionRunner.ElectorServer())
-
-		// Connect to the current Elector for peer RPCs
-		if err := peerManager.ConnectElector(electionStatus.LeaderID, electorPeerAddr); err != nil {
-			filteredLogger.Error("Failed to connect to elector", "error", err)
-			jitterWaitThenExit(filteredLogger)
-		}
+		clientApiServer := clientapi.NewServer(filteredLogger, c, db, grpcServer, primarySrv, peerManager, watchManager, state, clientMetrics)
 
 		// Create heartbeat sender (started after follower is constructed
 		// so the self-degradation callback can reference it).
 		heartbeatSender := heartbeat.NewSender(
 			filteredLogger.With("component", "heartbeat"),
-			c.NodeID,
+			&proto.RegisterNodeRequest{NodeId: c.NodeID, ClientAdvertiseAddress: c.AdvertiseClient, PeerAdvertiseAddress: c.AdvertisePeer},
 			state,
 			peerManager,
 			db,
 			startTime,
-			c.HeartbeatInterval.Duration,
+			c.Membership.HeartbeatInterval.Duration,
 			retryMetrics,
 		)
 
@@ -426,24 +370,22 @@ func NewRootCmd() *cobra.Command {
 			retryMetrics,
 		)
 
-		// A cluster state push may arrive before the next renewal.
-		// Exit without draining: only the new Primary may upload chunks.
-		// The supervisor restarts us with a fresh buffer and preflight.
-		exitIfReplaced := func(primaryID string) {
-			if primaryID == "" || primaryID == c.NodeID {
-				return
-			}
-			switch state.Primary() {
-			case nodestate.PrimaryActive, nodestate.PrimaryDraining:
-				filteredLogger.Warn("primary replaced, exiting without flushing", "primary", primaryID)
-				os.Exit(1)
-			}
-		}
-		onLeaseLoss := func(err error) {
-			filteredLogger.Error("primary lease lost, exiting without flushing", "error", err)
-			os.Exit(1)
-		}
+		healthSrv.SetReplicaReady(follower.CaughtUp)
 		snapshotWorker.SetWriteCheck(primarySrv.CheckWriteLease)
+		peerManager.SetPrimaryChangeFunc(func(local bool) {
+			if local {
+				follower.Stop()
+			} else if state.Health() != nodestate.HealthLoading {
+				if err := follower.Start(ctx); err != nil {
+					filteredLogger.Error("failed to start follower", "error", err)
+				}
+			}
+		})
+		// Keep renewing during shutdown until deregistration is complete.
+		if err := electionRunner.Start(context.WithoutCancel(ctx)); err != nil {
+			filteredLogger.Error("Failed to start election runner", "error", err)
+			jitterWaitThenExit(filteredLogger)
+		}
 
 		heartbeatDone := make(chan struct{})
 		go func() {
@@ -466,7 +408,17 @@ func NewRootCmd() *cobra.Command {
 			bootstrapMetrics,
 			storageMetrics,
 		)
+		interruptBootstrap()
 		if err != nil {
+			cancel()
+			follower.Stop()
+			stopCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+			electionRunner.Stop(stopCtx)
+			stop()
+			if shutdown.Err() != nil {
+				filteredLogger.Error("shutdown during bootstrap, keep the local data for recovery")
+				os.Exit(1)
+			}
 			filteredLogger.Error("bootstrap failed", "error", err)
 			jitterWaitThenExit(filteredLogger)
 		}
@@ -488,14 +440,15 @@ func NewRootCmd() *cobra.Command {
 			watchManager,
 		)
 
-		// Setup and run Peer gRPC server (Elector, Primary, and Node services)
+		nodeSrv.SetOnHandover(electionRunner.Wake)
+		nodeSrv.SetOnStarting(heartbeatSender.ProbeStarting)
+		// Setup and run Peer gRPC server (Primary and Node services)
 		peerOpts := []grpc.ServerOption{
 			grpc.Creds(credentials.NewTLS(tlsConfigPeerAPI)),
 			grpc.StreamInterceptor(grpcMetrics.StreamServerInterceptor()),
 			grpc.UnaryInterceptor(grpcMetrics.UnaryServerInterceptor()),
 		}
 		peerGRPCServer := grpc.NewServer(peerOpts...)
-		proto.RegisterElectorServer(peerGRPCServer, electionRunner.ElectorServer())
 		proto.RegisterPrimaryServer(peerGRPCServer, primarySrv)
 		proto.RegisterNodeServer(peerGRPCServer, nodeSrv)
 		pb.RegisterKVServer(peerGRPCServer, primary.NewPeerKVServer(clientApiServer.ApplyTxn))
@@ -509,6 +462,7 @@ func NewRootCmd() *cobra.Command {
 		go func() {
 			peerShutdownCh <- peerGRPCServer.Serve(peerListener)
 		}()
+		electionRunner.Loaded()
 
 		// Run gRPC server with the etcd-compatible client API after the
 		// node has completed bootstrap and become Healthy.
@@ -523,84 +477,63 @@ func NewRootCmd() *cobra.Command {
 			shutdownCh <- grpcServer.Serve(grpcListener)
 		}()
 
-		// Wire role change hooks so the follower and primary services
-		// are started and stopped on leadership transitions.
-		peerManager.SetPrimaryChangeFunc(func(isPrimary bool) {
-			if isPrimary {
-				follower.Stop()
-				primarySrv.StartServices(ctx, onLeaseLoss)
-				electionRunner.ElectorServer().SetHeartbeatForwarder(primarySrv)
-			} else {
-				exitIfReplaced(state.ClusterState().Primary.NodeID)
-				electionRunner.ElectorServer().SetHeartbeatForwarder(nil)
-				primarySrv.StopServices()
-				if err := follower.Start(ctx); err != nil {
-					filteredLogger.Error("failed to start follower", "error", err)
-				}
-			}
-		})
-
-		// Bootstrap may already have established that this node is the current
-		// Primary, so start Primary services immediately in that case.
-		if state.ClusterState().Primary.NodeID == c.NodeID {
-			primarySrv.StartServices(ctx, onLeaseLoss)
-			electionRunner.ElectorServer().SetHeartbeatForwarder(primarySrv)
-		}
-
 		// Block until SIGTERM/SIGINT or gRPC server error
 		select {
-		case sig := <-sigCh:
-			filteredLogger.Info("received signal, starting shutdown", "signal", sig.String())
+		case <-shutdown.Done():
+			filteredLogger.Info("starting shutdown", "reason", context.Cause(shutdown))
 		case err := <-shutdownCh:
 			filteredLogger.Error("client grpc server failed, starting shutdown", "error", err)
 		case err := <-peerShutdownCh:
 			filteredLogger.Error("peer grpc server failed, starting shutdown", "error", err)
 		}
-		signal.Stop(sigCh)
+		stopSignals()
 
 		// If this node is the Primary, drain writes and flush the chunk
 		// buffer to object storage before proceeding with deregistration.
-		if state.Primary() != nodestate.PrimaryReplica && primarySrv.CheckWriteLease() == nil {
-			drainCtx, drainCancel := context.WithTimeout(context.Background(), 30*time.Second)
-			if err := primarySrv.GracefulDrain(drainCtx); err != nil {
-				filteredLogger.Error("primary graceful drain failed", "error", err)
-			}
-			drainCancel()
+		drainCtx, drainCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		if err := electionRunner.Drain(drainCtx); err != nil {
+			filteredLogger.Error("primary graceful drain failed, leaving registration for recovery", "error", err)
+			os.Exit(1)
 		}
-
-		cancel() // stop heartbeat sender and other background goroutines
-
-		// Wait for the heartbeat sender to stop, so a heartbeat already in
-		// progress cannot return this node to Healthy after it is marked
-		// Degraded below.
+		drainCancel()
+		cancel()
 		<-heartbeatDone
-
-		// Mark node as degraded health
-		if err := state.SetHealth(nodestate.HealthDegraded); err != nil {
-			filteredLogger.Error("failed to transition health to degraded", "error", err)
+		follower.Stop()
+		if state.Health() != nodestate.HealthDegraded {
+			if err := state.SetHealth(nodestate.HealthDegraded); err != nil {
+				filteredLogger.Error("failed to transition health to degraded", "error", err)
+			}
 		}
 
 		// Create a timeout for deregistration
 		deregCtx, deregCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer deregCancel()
 
-		// Deregister node with Elector
-		if ec := peerManager.ElectorClient(); ec != nil {
+		if ec := peerManager.PrimaryClient(); ec != nil {
 			if _, err := ec.DeregisterNode(deregCtx, &proto.DeregisterNodeRequest{NodeId: c.NodeID}); err != nil {
 				filteredLogger.Error("deregistration RPC failed", "error", err)
 			}
-		} else {
-			filteredLogger.Warn("no elector connection available for deregistration")
 		}
 
-		// Delete node registration file in object storage
-		if err := discovery.DeleteNodeRegistration(deregCtx, storageClient, c.NodeID); err != nil {
-			filteredLogger.Error("failed to delete node registration file", "error", err)
-		}
-
+		electionRunner.Handover()
+		electionRunner.Stop(deregCtx)
 		// Close API servers and exit
 		clientApiServer.Close()
 		peerGRPCServer.GracefulStop()
+
+		// A lost RPC reply doesn't tell us whether the Primary removed us.
+		// Check after the election and heartbeat workers can no longer register us.
+		verifyCtx, verifyCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_, err = discovery.ReadNodeRegistration(verifyCtx, storageClient, c.NodeID)
+		verifyCancel()
+		if err == nil {
+			filteredLogger.Error("node still registered, keep the local data for recovery")
+			os.Exit(1)
+		}
+		if !errors.Is(err, storage.ErrNotFound) {
+			filteredLogger.Error("could not verify deregistration, keep the local data for recovery", "error", err)
+			os.Exit(1)
+		}
 		filteredLogger.Info("exiting")
 	}
 

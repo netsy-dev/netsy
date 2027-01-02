@@ -15,18 +15,18 @@
     "class": "STANDARD",
     "encryption": "provider-managed",
   },
-  // How often each Node sends heartbeats to the Elector and Primary
-  "heartbeat_interval": "1s",
-  // Elector leader election and node lifecycle
-  "elector": {
+  // Node health and membership (optional, defaults shown)
+  "membership": {
+    // How often each Replica sends a Heartbeat to the Primary
+    "heartbeat_interval": "1s",
+    // Consecutive missed Heartbeats before the Primary marks a Node Degraded
     "degradation_count": 2,
-    "deregistration_timeout": "3m",
-    "primary_prior_timeout": "5s"
+    // How long a Node must stay Degraded before the Primary deregisters it
+    "deregistration_timeout": "3m"
   },
   // Replication stream between Primary and Replicas
   "replication": {
     "quorum": -1,
-    "degradation_count": 2,
     "chunk_buffer": {
       "threshold_size_mb": 4,
       "threshold_age": "1m"

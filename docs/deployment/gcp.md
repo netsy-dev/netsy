@@ -37,7 +37,7 @@ export GOOGLE_APPLICATION_CREDENTIALS=/etc/netsy/gcp-service-account.json
 
 ## Storage Semantics
 
-- `storage.class` uses GCS storage classes such as `STANDARD`, `NEARLINE`, `COLDLINE`, and `ARCHIVE`.
+- Netsy only accepts `STANDARD` for `storage.class` on GCS.
 - `storage.encryption = "provider-managed"` uses Google's default server-side encryption.
 - `storage.encryption = "customer-managed"` requires `storage.kms_key_id` to be a full Cloud KMS key resource.
 - Conditional updates such as `members.json` and Node registration files should use GCS generation or metageneration preconditions rather than S3 `If-Match` headers.

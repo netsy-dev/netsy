@@ -11,9 +11,10 @@ import "proto/state.proto";
 
 option go_package = "github.com/netsy-dev/netsy/v2/internal/proto";
 
-// Node service — hosted by every Node, called by the Elector and Primary
-// for cluster state pushes, node state queries, and compaction coordination.
+// Every Node hosts this service. The Primary uses it to check Revisions,
+// push Cluster State, coordinate compaction and notify its preferred successor.
 service Node {
+  rpc SendHandoverNotice(google.protobuf.Empty) returns (google.protobuf.Empty);
   rpc PushClusterState(ClusterState) returns (google.protobuf.Empty);
   rpc GetNodeState(google.protobuf.Empty) returns (NodeState);
   rpc GetMinWatchRevision(google.protobuf.Empty) returns (MinWatchRevisionResponse);

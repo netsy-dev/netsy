@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/podplane/adapters/storage"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -25,12 +26,10 @@ import (
 	"github.com/netsy-dev/netsy/v2/internal/proto"
 	"github.com/netsy-dev/netsy/v2/internal/snapshot"
 	"github.com/netsy-dev/netsy/v2/internal/watch"
-	"github.com/podplane/adapters/storage"
 )
 
-// Server implements the Primary domain layer and the proto.PrimaryServer
-// gRPC interface. It handles transaction processing, the replication
-// stream, and heartbeat collection from Replicas.
+// Server implements the Primary gRPC service. It manages Cluster membership,
+// processes transactions and tracks Heartbeats and Receipts from Replicas.
 type Server struct {
 	proto.UnimplementedPrimaryServer
 
@@ -49,15 +48,22 @@ type Server struct {
 	followMu       sync.RWMutex
 	followStreams  map[string]*followSession
 
-	svcMu        sync.Mutex
-	svcCancel    context.CancelFunc
-	releaseLease chan context.Context
-	leaseDone    chan error
+	svcMu         sync.Mutex
+	workers       sync.WaitGroup
+	onResign      func() // Signals the election loop from a storage recovery worker.
+	holdsTerm     func(uint64) bool
+	quorumBlocked bool // guarded by leaderTxnGate
+
+	nodeMap        *nodeMap
+	pushMu         sync.Mutex // serializes updates to readiness and membership count
+	localStartTime int64
+	// Only the audit worker reads and clears these after acquisition.
+	previousPrimary    string
+	unknownPredecessor bool
 
 	chunkBuffer *chunkBuffer
 
-	heartbeatInterval    time.Duration
-	degradationCount     int
+	degradationWindow    time.Duration
 	quorumReceiptTimeout time.Duration
 	compactionMetrics    *metrics.CompactionMetrics
 	retryMetrics         *metrics.RetryMetrics
@@ -99,8 +105,6 @@ func NewServer(
 	peerClients *peerclient.Manager,
 	watchManager *watch.Manager,
 	m *Metrics,
-	heartbeatInterval time.Duration,
-	degradationCount int,
 	compactionMetrics *metrics.CompactionMetrics,
 	retryMetrics *metrics.RetryMetrics,
 	storageMetrics *metrics.ObjectStorageMetrics,
@@ -117,6 +121,7 @@ func NewServer(
 		peerClients:          peerClients,
 		watchManager:         watchManager,
 		metrics:              m,
+		nodeMap:              newNodeMap(logger.With("component", "node-map")),
 		replicas:             NewReplicas(),
 		followStreams:        make(map[string]*followSession),
 		compactionMetrics:    compactionMetrics,
@@ -134,8 +139,7 @@ func NewServer(
 			storageMetrics,
 			lease,
 		),
-		heartbeatInterval: heartbeatInterval,
-		degradationCount:  degradationCount,
+		degradationWindow: conf.Membership.DegradationWindow(),
 	}
 
 	s.chunkBuffer.setMetrics(m)
@@ -147,69 +151,38 @@ func NewServer(
 	return s, nil
 }
 
-// CheckWriteLease returns an error once this node may no longer write to
-// object storage. See writeLease.
-func (s *Server) CheckWriteLease() error {
-	return s.writeLease.check()
-}
-
-// StartServices starts Primary background services and, when the node is in
-// the Starting state, begins the preflight loop that must complete before the
-// Primary becomes Active. It is a no-op if services are already running.
-func (s *Server) StartServices(parent context.Context, onLoss func(error)) {
-	s.svcMu.Lock()
-	defer s.svcMu.Unlock()
-
-	if s.svcCancel != nil {
-		return
+// changeMembership pauses new writes and flushes buffered Records to object
+// storage so acknowledged writes no longer depend on the old quorum.
+func (s *Server) changeMembership(ctx context.Context, nodeID string, change func() error) error {
+	select {
+	case s.leaderTxnGate <- struct{}{}:
+		defer func() { <-s.leaderTxnGate }()
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-
-	ctx, cancel := context.WithCancel(parent)
-	s.svcCancel = cancel
-
-	// Another Primary may have left chunks behind while this node was a
-	// Replica, so the next cleanup run starts with a full listing.
-	if s.cleaner != nil {
-		s.cleaner.ResetSweep()
+	if s.state.Primary() != nodestate.PrimaryActive {
+		return status.Error(codes.FailedPrecondition, "only the active primary can change membership")
 	}
-
-	go s.RunDegradationLoop(ctx)
-	go s.chunkBuffer.Run(ctx)
-	go s.RunCompactionScheduler(ctx)
-	s.releaseLease = make(chan context.Context)
-	done := make(chan error, 1)
-	s.leaseDone = done
-	cs := s.state.ClusterState()
-	go func() {
-		err := s.runLease(ctx, cs)
-		if err != nil && ctx.Err() == nil {
-			onLoss(err)
+	if err := s.chunkBuffer.drain(ctx); err != nil {
+		return err
+	}
+	if err := s.CheckWriteLease(); err != nil {
+		return err
+	}
+	if err := change(); err != nil {
+		// A timed-out registration write or delete may have succeeded.
+		// Use synchronous storage until the next holder reloads membership.
+		s.quorumBlocked = true
+		return err
+	}
+	if !s.registered(nodeID) {
+		s.followMu.Lock()
+		if session := s.followStreams[nodeID]; session != nil {
+			s.closeSessionLocked(session)
 		}
-		cancel()
-		done <- err
-		close(done)
-	}()
-	s.logger.Info("primary services started")
-}
-
-// StopServices stops Primary background services and resets the follow
-// hub and replica tracker. It is a no-op if services are not running.
-func (s *Server) StopServices() {
-	s.svcMu.Lock()
-	defer s.svcMu.Unlock()
-
-	if s.svcCancel == nil {
-		return
+		s.followMu.Unlock()
 	}
-
-	s.svcCancel()
-	if err := <-s.leaseDone; err != nil && !errors.Is(err, context.Canceled) {
-		s.logger.Warn("primary lease stopped", "error", err)
-	}
-	s.svcCancel = nil
-	s.resetFollowStreams()
-	s.replicas.Reset()
-	s.logger.Info("primary services stopped")
+	return nil
 }
 
 // AttachCleaner connects chunk cleanup to this server's write path. Cleanup
@@ -227,11 +200,9 @@ func (s *Server) Replicas() *Replicas {
 	return s.replicas
 }
 
-// GracefulDrain transitions the Primary to Draining, flushes the chunk buffer
-// to object storage, and stops Primary services. It is the shutdown sequence
-// that must be called before the normal node deregistration path when the
-// shutting-down node is the Primary. Returns an error if the flush fails;
-// callers should still proceed with shutdown even on error.
+// GracefulDrain transitions the Primary to Draining, waits for the last
+// transaction to finish and flushes the chunk buffer to object storage.
+// If the flush fails, the Primary must keep its registration.
 func (s *Server) GracefulDrain(ctx context.Context) error {
 	drainStart := time.Now()
 	ps := s.state.Primary()
@@ -268,33 +239,26 @@ func (s *Server) GracefulDrain(ctx context.Context) error {
 		s.metrics.DrainDuration.WithLabelValues("success").Observe(time.Since(drainStart).Seconds())
 	}
 	s.logger.Info("drain_completed", "result", "success", "duration_ms", time.Since(drainStart).Milliseconds())
-	s.svcMu.Lock()
-	defer s.svcMu.Unlock()
-	if s.svcCancel == nil {
-		return nil
-	}
-	select {
-	case s.releaseLease <- ctx:
-		return <-s.leaseDone
-	case err := <-s.leaseDone:
-		return err
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return s.CheckWriteLease()
 }
 
-// ResignLeadership transitions the Primary from Draining back to Replica,
-// giving up leadership so the Elector can elect a new Primary. It is used by
-// the self-degradation path after a successful drain and flush.
+// ResignLeadership transitions the Primary from Draining to Replica after
+// storage recovery and asks s3lect to release the lease.
 func (s *Server) ResignLeadership() error {
 	if s.state.Primary() != nodestate.PrimaryDraining {
 		return fmt.Errorf("cannot resign leadership: primary state is %s, not draining", s.state.Primary())
 	}
+	if err := s.CheckWriteLease(); err != nil {
+		return err
+	}
 	if err := s.state.SetPrimary(nodestate.PrimaryReplica); err != nil {
 		return fmt.Errorf("transition from draining to replica: %w", err)
 	}
-	s.StopServices()
+	s.writeLease.term.Load().cancel()
 	s.logger.Info("primary leadership resigned")
+	if s.onResign != nil {
+		s.onResign()
+	}
 	return nil
 }
 
@@ -310,9 +274,8 @@ func (s *Server) initializeRevisionCounter() error {
 	return nil
 }
 
-// SendHeartbeat receives a standalone heartbeat from a Replica. The
-// same processing code path is used for Receipt-embedded heartbeats
-// via ReplicaMap.UpdateHeartbeat.
+// SendHeartbeat records a standalone Heartbeat from a registered Replica.
+// It updates the node map even before the Replica opens a Follow stream.
 func (s *Server) SendHeartbeat(_ context.Context, req *proto.NodeState) (_ *emptypb.Empty, err error) {
 	if err := s.requirePrimary(); err != nil {
 		return nil, err
@@ -320,13 +283,16 @@ func (s *Server) SendHeartbeat(_ context.Context, req *proto.NodeState) (_ *empt
 	if req.GetNodeId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "node_id is required")
 	}
+	if !s.registered(req.GetNodeId()) {
+		return nil, status.Error(codes.NotFound, "node must register with the primary")
+	}
 
 	health := nodestate.HealthFromProto(req.GetHealthState())
 	primary := nodestate.PrimaryFromProto(req.GetPrimaryState())
 
-	if !s.replicas.UpdateHeartbeat(req.GetNodeId(), health, primary, req.GetLatestRevision()) {
-		return nil, status.Errorf(codes.NotFound, "replica %s is not connected", req.GetNodeId())
-	}
+	// Membership heartbeats can precede Follow registration during preflight.
+	s.observeHeartbeat(req)
+	s.replicas.UpdateHeartbeat(req.GetNodeId(), health, primary, req.GetLatestRevision())
 
 	return &emptypb.Empty{}, nil
 }
@@ -379,8 +345,8 @@ const initialRecordKey = "_netsy"
 // Degraded if they have missed the configured number of consecutive
 // heartbeats. It runs until ctx is cancelled.
 func (s *Server) RunDegradationLoop(ctx context.Context) {
-	if s.heartbeatInterval == 0 {
-		s.logger.Warn("replication heartbeat interval is 0, degradation checking disabled")
+	if s.degradationWindow == 0 {
+		s.logger.Warn("degradation window is 0, replication health checking disabled")
 		return
 	}
 
@@ -397,10 +363,10 @@ func (s *Server) RunDegradationLoop(ctx context.Context) {
 	}
 }
 
-// checkDegradation iterates over all Replicas and marks any as Degraded
-// if their last heartbeat exceeds degradationCount * heartbeatInterval.
+// checkDegradation marks Replicas Degraded if they miss too many consecutive
+// Heartbeats, excluding them from the write quorum.
 func (s *Server) checkDegradation() {
-	deadline := time.Duration(s.degradationCount) * s.heartbeatInterval
+	deadline := s.degradationWindow
 	now := time.Now().UnixNano()
 	entries := s.replicas.All()
 

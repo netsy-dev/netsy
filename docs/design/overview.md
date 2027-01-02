@@ -12,37 +12,30 @@ description: "Overview of Netsy terminology, requirements, leader election, and 
 - __KV Data__: the collection of Records, also known as "etcd records".
 - __Node__: a single Netsy process. Each node has an identifier or "Node ID". The Node ID must be lowercase alphanumeric characters and hyphens only, with no leading, trailing, or consecutive hyphens, and a maximum of 32 characters.
 - __Cluster__: a collection of Nodes for a given KV Data store. Each Cluster has a "Cluster ID" following the same naming/validation rules as Node ID.
-- __Primary__: the Cluster Node which handles all etcd transaction requests (write operations).
+- __Primary__: the Node that holds the Cluster's [s3lect](https://s3lect.dev) lease. It checks for missing writes while `Starting` and accepts writes only when `Active`.
 - __Replica__: all Cluster Nodes except for the Primary. Must proxy any transaction request (write operation) to the Primary.
 - __Client__: a consumer of the etcd API subset in the Netsy API, also known as an "etcd client" e.g. `kube-apiserver` or `etcdctl`.
 - __Peer__: a consumer of the Netsy API which is a Node.
-- __Elector__: the Cluster Node responsible for leader election of the Primary. Can be the same Node as the Primary or a Replica.
-- __Heartbeat__: a message sent by a Node to the Elector and/or Primary containing its current Node State (Health State, Primary State, and latest Revision).
+- __Heartbeat__: a Replica's report to the Primary of Health State, Primary State, and latest Revision. A Receipt replaces a standalone Heartbeat for that cadence.
 - __Receipt__: a message sent by a Replica to the Primary confirming that a Record has been durably committed to the Replica's local SQLite database. Every Receipt embeds a Heartbeat.
 - __Revision__: a monotonically increasing integer assigned by the Primary to each Record. Every write operation (create, update, delete) produces a new Record at the next revision number.
 - __Committed Revision__: the highest Revision that has been confirmed committed by the Primary (quorum met or written to object storage).
-- __Initial__: a logical message sent by the Primary to a Replica when a `Follow` stream is first established, after any replay and before live updates, carrying the current Committed and Compaction Revision.
+- __Initial__: a message the Primary sends after any missed Records and before live updates on a `Follow` stream. It tells the Replica which Committed Revision it has caught up to and gives the Compaction Revision.
 - __Commit__: a logical message sent by the Primary to Replicas on the replication stream, advancing the Committed Revision and allowing Replicas to serve Records up to that Revision to Clients and Watches.
 - __Compact__: a logical message sent by the Primary to Replicas on the replication stream, confirming the current Compaction Revision for watch-admission gating and per-Node compaction execution.
 - __Watch__: a long-lived subscription to key/key-range changes that streams ordered updates (puts/deletes) in real time as they are committed (at or below the `committed_revision`).
 - __Bind Address__: a host+port string used for binding a gRPC server to a given IP or hostname and port e.g. `0.0.0.0:2378`
 - __Advertise Address__: a host+port string used for a Client or Peer to connect to the Node or Cluster e.g. `172.16.0.1:2378` or `etcd.example.com:2378`
-- __Service Discovery__: how each Node learns about all other Nodes in a Cluster, including their Advertise addresses for Peer connections.
-- __Member ID__: a stable numeric etcd-compatible member identifier assigned by the Elector and stored in object storage separately from active Node registrations.
+- __Service Discovery__: how Nodes find each other and learn which Advertise Addresses to use for Peer connections.
+- __Member ID__: a stable numeric etcd-compatible member identifier assigned by the Primary and stored in object storage separately from active Node registrations.
 
 ## Cluster State
 
-There are three components referred to as the "Cluster State" communicated to all Nodes:
-
-- Current `Elector` Node
-
-- Current `Primary` Node
-
-- The total `Node Count` / number of registered Nodes, used for majority quorum calculation
+Cluster State identifies the Primary, its term and its last reported state. It also includes the number of registered Nodes used to calculate majority quorum.
 
 ## Node States
 
-Each __Node__ has three state fields which can be read via the __Peer__ API:
+Each __Node__ has two state fields which can be read via the __Peer__ API:
 
 1. __Health State__:
 
@@ -50,29 +43,23 @@ Each __Node__ has three state fields which can be read via the __Peer__ API:
 
     - `Healthy` when it has completed `Loading` and is not `Degraded`.
 
-    - `Degraded` when it has failed to send any Receipt or Heartbeat after 1 immediate retry (self-degraded), when the Elector or Primary has detected 2 consecutive missed Heartbeats from the Node (Elector-degraded), or when a Replica has not been caught up on a `Follow` stream to the remote Primary for 3 consecutive Heartbeat cadences (self-degraded).
+    - `Degraded` if the Replica can't deliver a Receipt or Heartbeat after one retry, or falls behind on `Follow` for three Heartbeat intervals. By default, the Primary also marks a Replica `Degraded` after two missed Heartbeats.
 
-      A self-degraded Replica returns to `Healthy` once every Heartbeat in a cadence succeeds, it has an active `Follow` stream, and it holds and has confirmed every record up to the `committed_revision`.
+      A successful Heartbeat can restore a Replica to `Healthy` while the Primary is `Starting`. Once the Primary is ready, the Replica must also catch up on its current `Follow` stream.
 
     A Node should be considered "unhealthy" if it has been in the `Loading` or `Degraded` state after a timeout.
 
-2. __Elector State__:
+2. __Primary State__:
 
-    - `Leader`: the Node has been elected and is currently the Elector.
+    - `Replica`: the Node does not hold the Primary lease.
 
-    - `Follower`: the Node is not the Elector.
-
-3. __Primary State__:
-
-    - `Replica`: the Node is a Replica and has not been elected Primary by the Elector since it started.
-
-    - `Starting`: immediately after being elected Primary, while performing "preflight checks" before becoming Active. Must not accept new writes while in this state.
+    - `Starting`: the Primary reconnects existing Nodes, receives Heartbeats, and checks Revisions. It can't admit new Nodes or accept writes yet.
 
     - `Active`: able to accept writes (provided its Chunk Buffer is not full).
 
     - `Draining`: needing to shutdown or consistently failing to write data (or Chunk Buffer is full). Must not accept new writes while in this state.
 
-    After a Primary finishes Draining, the Node process gives up its Primary leadership with the Elector, and restarts into a `Replica` Primary State (with a Loading Health State).
+    After draining, the Primary resigns and prefers a caught-up Replica as its successor.
 
 ## Requirements
 
@@ -87,14 +74,10 @@ Each __Node__ has three state fields which can be read via the __Peer__ API:
 - The __Primary__ writes data to its SQLite database, object storage, and all __Replicas__.
     - In a __Cluster__ without enough `Healthy` __Replicas__ to meet the configured quorum threshold, writes are synchronous to the object storage bucket, and therefore it is the canonical system-of-record.
     - Where there are enough `Healthy` __Replicas__ to meet the quorum threshold, a transaction can be committed when those __Replicas__ confirm Receipt of the Record, and writes to object storage are asynchronous/buffered. See [Quorum Configuration](./storage-replication.md#quorum-configuration) for details.
-    - The __Primary__ sends `PrimaryMessage` values to __Replicas__ on the replication stream, where `initial` carries the current Committed Revision and current Compaction Revision for a newly established stream, `record` is treated as a logical Record message, `commit` advances the current __Committed Revision__, and `compact` advances the current Compaction Revision. Records above the __Committed Revision__ are tentative and, if a rollback occurs, will be overwritten by a new transaction from the same __Primary__.
+    - The __Primary__ sends any missed Records, then `Initial` with the Committed Revision and Compaction Revision. During live replication, `record` carries a Record, `commit` advances the __Committed Revision__, and `compact` advances the Compaction Revision. Records above the __Committed Revision__ are tentative and, if a rollback occurs, will be overwritten by a new transaction from the same __Primary__.
     - Data is sent to __Replicas__ via gRPC streams, and is stored in object storage using a custom [Netsy Data File](./data-files.md) format.
-    - __Replicas__ must not accept data from the __Primary__ unless its Primary State is not `Replica` (must be `Starting`, `Active`, or `Draining`).
-    - The __Primary__ must accept connections from __Replicas__ when its Primary State is `Starting`, `Active`, or `Draining`.
-- The __Elector__ is the only __Node__ which can perform leader election for the __Cluster__ to determine which __Node__ is the __Primary__.
-    - Determining which __Node__ is the __Elector__ uses a separate leader election process to the one which determines which __Node__ is the __Primary__. This may be referred to as a two-tier/dual-layer leader election system: one for the etcd writer/Primary role, one for the Elector role.
-    - This two-tier approach is used because an audit must be conducted during leader election of the __Primary__ to ensure whichever __Replica__ is elected has the current latest-known etcd revision number, to prevent data loss.
-    - The __Elector__ leader election process uses [s3lect](https://s3lect.dev) and uses object storage for coordination, whereas the __Primary__ leader election process is handled by the __Elector__ itself.
+    - Replicas open `Follow` only for a ready Primary and the current `PrimaryTerm`.
+- If a `Healthy` Replica has a newer Revision, the Primary steps aside before accepting writes.
 - Mutual TLS (mTLS) is used for authenticating/authorising connections to __Node__ gRPC servers.
     - All TLS certificates in a __Cluster__ share a single CA.
     - __Peer__ certificates must contain `OU=peer`, `CN=node_id`, and `O=cluster_id`. Node ID's are embedded into client ceritifcates to prevent impersonation.
@@ -105,12 +88,12 @@ Each __Node__ has three state fields which can be read via the __Peer__ API:
     - The `CN` (Node ID) is validated during loading/startup to ensure it matches the Node configuration.
     - The server certificate SANs are validated during loading/startup to ensure they cover the configured Client, Peer, and election advertise addresses.
     - A __Bind__ address and an __Advertise__ address for __Client__ Node/Cluster connections and __Peer__ Node connections.
-- For __Service Discovery__, each __Node__ registers itself by writing a file in object storage under the `nodes/` prefix containing its Advertise addresses.
-    - The __Elector__ also maintains a durable `members.json` file containing the Cluster ID and stable etcd `member_id -> node_id` mappings used for cluster topology APIs such as `MemberList`.
+- For __Service Discovery__, the __Primary__ stores each registered Node's Advertise Addresses under `nodes/` in object storage.
+    - `members.json` stores the Cluster ID and maps each `node_id` to a stable etcd `member_id` for APIs such as `MemberList`.
 
 ## Further Reading
 
-- [Leader Election](leader-election.md) - Netsy two-tier leader election system design.
+- [Leader Election](leader-election.md) - How Nodes choose a Primary and check for missing writes.
 - [Netsy Data Files](data-files.md) – Netsy (.netsy) data file format/specification.
 - [Storage & Replication](storage-replication.md) – Netsy data storage and replication system design.
 - [Loading, Startup, & Shutdown](loading-startup.md) - Outline of how Node Loading, Primary Startup, and graceful Node Shutdown works.

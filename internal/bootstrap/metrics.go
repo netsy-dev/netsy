@@ -37,7 +37,7 @@ func NewMetrics() *Metrics {
 
 		RegistrationDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name:    "netsy_node_registration_duration_seconds",
-			Help:    "Duration of a Node's registration attempt with the Elector.",
+			Help:    "Duration of a Node's registration attempt with the Primary.",
 			Buckets: prometheus.DefBuckets,
 		}, []string{"result"}),
 	}

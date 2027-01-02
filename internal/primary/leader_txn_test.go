@@ -57,7 +57,7 @@ func TestLeaderTxnRejectsDeniedLeaseBeforeClusterStatePush(t *testing.T) {
 	if err := state.SetPrimary(nodestate.PrimaryActive); err != nil {
 		t.Fatal(err)
 	}
-	srv.writeLease.setDeadline(time.Time{})
+	srv.writeLease.term.Load().cancel()
 	_, _, err := srv.LeaderTxn(t.Context(), createTxnRequest("key", "value", 0))
 	if !errors.Is(err, errWriteLeaseExpired) {
 		t.Fatalf("LeaderTxn after denial = %v, want expired lease", err)
@@ -1676,6 +1676,8 @@ func TestSyncWriteAcceptsChunkAlreadyStored(t *testing.T) {
 				t.Fatalf("initializeRevisionCounter() error = %v", err)
 			}
 
+			resigned := make(chan nodestate.PrimaryState, 1)
+			srv.onResign = func() { resigned <- state.Primary() }
 			record, _, err := srv.LeaderTxn(context.Background(), createTxnRequest("key-1", "value-1", 0))
 			if tt.wantPrimary == nodestate.PrimaryActive {
 				if err != nil {
@@ -1689,12 +1691,13 @@ func TestSyncWriteAcceptsChunkAlreadyStored(t *testing.T) {
 			if err == nil {
 				t.Fatal("LeaderTxn() error = nil, want the reported upload failure")
 			}
-			deadline := time.Now().Add(3 * time.Second)
-			for state.Primary() != tt.wantPrimary {
-				if time.Now().After(deadline) {
-					t.Fatalf("Primary state = %s, want %s after recovery finds the stored chunk", state.Primary(), tt.wantPrimary)
+			select {
+			case got := <-resigned:
+				if got != tt.wantPrimary || srv.CheckWriteLease() == nil {
+					t.Fatalf("resignation callback ran with state %s, gate error %v", got, srv.CheckWriteLease())
 				}
-				time.Sleep(10 * time.Millisecond)
+			case <-time.After(3 * time.Second):
+				t.Fatal("no resignation after recovery found the stored chunk")
 			}
 		})
 	}

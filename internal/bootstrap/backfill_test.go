@@ -8,10 +8,15 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/podplane/adapters/storage"
+	"github.com/podplane/adapters/storage/memory"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/netsy-dev/netsy/v2/internal/config"
 	"github.com/netsy-dev/netsy/v2/internal/datafile"
@@ -21,10 +26,46 @@ import (
 	"github.com/netsy-dev/netsy/v2/internal/proto"
 	"github.com/netsy-dev/netsy/v2/internal/replication"
 	"github.com/netsy-dev/netsy/v2/internal/watch"
-	"github.com/podplane/adapters/storage"
-	"github.com/podplane/adapters/storage/memory"
-	"google.golang.org/protobuf/types/known/timestamppb"
 )
+
+// interruptedFollower models a role change while Start waits for Initial.
+type interruptedFollower struct {
+	state  *nodestate.State
+	holder string
+}
+
+// RequireInitialSync does nothing because Start always interrupts the first sync.
+func (*interruptedFollower) RequireInitialSync() {}
+
+// Stop has no background stream to close.
+func (*interruptedFollower) Stop() {}
+
+// Start simulates a new term interrupting the Follow stream.
+func (f *interruptedFollower) Start(context.Context) error {
+	f.state.SetClusterState(nodestate.ClusterState{Primary: nodestate.NodeInfo{NodeID: f.holder}, PrimaryTerm: 2})
+	return context.Canceled
+}
+
+// TestBackfillInterruptedFollow checks that backfill tolerates cancellation
+// only when the local Node takes over as Primary.
+func TestBackfillInterruptedFollow(t *testing.T) {
+	for _, holder := range []string{"local", "remote"} {
+		t.Run(holder, func(t *testing.T) {
+			db := openTestDB(t)
+			logger := slog.Default()
+			state := nodestate.New(logger)
+			state.SetClusterState(nodestate.ClusterState{Primary: nodestate.NodeInfo{NodeID: "remote"}, PrimaryTerm: 1, PrimaryState: nodestate.PrimaryActive})
+			f := &interruptedFollower{state: state, holder: holder}
+			err := backfill(t.Context(), logger, "local", state, f, watch.NewManager(logger, db), db, &memory.Bucket{}, nil, nil)
+			if holder == "local" && err != nil {
+				t.Fatalf("local acquisition aborted bootstrap: %v", err)
+			}
+			if holder == "remote" && !errors.Is(err, context.Canceled) {
+				t.Fatalf("got %v, want cancellation", err)
+			}
+		})
+	}
+}
 
 // primaryLossFollower clears the Primary after bootstrap selects Follow.
 type primaryLossFollower struct {
@@ -37,11 +78,11 @@ type primaryLossFollower struct {
 func (f *primaryLossFollower) RequireInitialSync() {
 	f.resumeRevision = f.state.Committed()
 	f.Follower.RequireInitialSync()
-	f.state.SetClusterPrimary(nodestate.NodeInfo{})
+	f.state.SetClusterState(nodestate.ClusterState{PrimaryTerm: 2})
 }
 
-// TestBackfillLosesPrimaryBeforeInitial verifies bootstrap restores the durable prefix instead.
-func TestBackfillLosesPrimaryBeforeInitial(t *testing.T) {
+// TestBackfillLosesPrimaryDuringCatchUp checks that bootstrap falls back to object storage.
+func TestBackfillLosesPrimaryDuringCatchUp(t *testing.T) {
 	db := openTestDB(t)
 	store := &memory.Bucket{}
 	key, data, err := datastore.MarshalChunk(testRecord(1), "remote")
@@ -57,7 +98,7 @@ func TestBackfillLosesPrimaryBeforeInitial(t *testing.T) {
 	}
 	logger := slog.Default()
 	state := nodestate.New(logger)
-	state.SetClusterPrimary(nodestate.NodeInfo{NodeID: "remote"})
+	state.SetClusterState(nodestate.ClusterState{Primary: nodestate.NodeInfo{NodeID: "remote"}, PrimaryTerm: 1, PrimaryState: nodestate.PrimaryActive})
 	f := &primaryLossFollower{Follower: replication.NewFollower(logger, "local", state, nil, db, nil, nil, nil, nil, nil), state: state}
 	t.Cleanup(f.Stop)
 	watches := watch.NewManager(logger, db)

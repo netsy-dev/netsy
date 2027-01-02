@@ -89,32 +89,15 @@ func (c *Config) Validate() error {
 		}
 	}
 
-	// elector.degradation_count >= 1
-	if c.Elector.DegradationCount < 1 {
-		return fmt.Errorf("elector.degradation_count must be >= 1")
+	m := c.Membership
+	if m.DegradationCount < 1 {
+		return fmt.Errorf("membership.degradation_count must be >= 1")
 	}
-
-	// replication.degradation_count >= 1
-	if c.Replication.DegradationCount < 1 {
-		return fmt.Errorf("replication.degradation_count must be >= 1")
+	if m.HeartbeatInterval.Duration <= 0 || m.HeartbeatInterval.Duration > 5*time.Second {
+		return fmt.Errorf("membership.heartbeat_interval must be > 0 and <= 5s")
 	}
-
-	if c.HeartbeatInterval.Duration <= 0 {
-		return fmt.Errorf("heartbeat_interval must be > 0")
-	}
-	if c.HeartbeatInterval.Duration > 5*time.Second {
-		return fmt.Errorf("heartbeat_interval (%s) must be <= 5s", c.HeartbeatInterval.Duration)
-	}
-
-	// elector.primary_prior_timeout >= degradation_count * heartbeat_interval
-	minPriorTimeout := time.Duration(c.Elector.DegradationCount) * c.HeartbeatInterval.Duration
-	if c.Elector.PrimaryPriorTimeout.Duration < minPriorTimeout {
-		return fmt.Errorf("elector.primary_prior_timeout (%s) must be >= elector.degradation_count (%d) * heartbeat_interval (%s) = %s",
-			c.Elector.PrimaryPriorTimeout.Duration,
-			c.Elector.DegradationCount,
-			c.HeartbeatInterval.Duration,
-			minPriorTimeout,
-		)
+	if m.DeregistrationTimeout.Duration < 0 {
+		return fmt.Errorf("membership.deregistration_timeout must be >= 0")
 	}
 
 	// replication.chunk_buffer.threshold_age is a positive duration when quorum != 0

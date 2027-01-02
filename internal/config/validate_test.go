@@ -10,17 +10,14 @@ import (
 	"time"
 )
 
-// TestValidateHeartbeatInterval checks both bounds independently of the
-// timeout for contacting the previous Primary.
+// TestValidateHeartbeatInterval checks both bounds of the Heartbeat interval.
 func TestValidateHeartbeatInterval(t *testing.T) {
 	var cfg Config
 	cfg.NodeID, cfg.ClusterID = "node-a", "test-cluster"
 	cfg.Storage.BucketName, cfg.Storage.Provider = "test-bucket", "s3"
 	cfg.Storage.Class, cfg.Storage.Encryption = "STANDARD", "provider-managed"
 	cfg.Replication.Quorum = new(int)
-	cfg.Replication.DegradationCount = 2
-	cfg.Elector.DegradationCount = 2
-	cfg.Elector.PrimaryPriorTimeout.Duration = 15 * time.Second
+	cfg.Membership.DegradationCount = 2
 
 	for _, tc := range []struct {
 		interval time.Duration
@@ -31,7 +28,7 @@ func TestValidateHeartbeatInterval(t *testing.T) {
 		{5 * time.Second, true},
 		{5*time.Second + time.Nanosecond, false},
 	} {
-		cfg.HeartbeatInterval.Duration = tc.interval
+		cfg.Membership.HeartbeatInterval.Duration = tc.interval
 		err := cfg.Validate()
 		if tc.valid && err != nil {
 			t.Errorf("heartbeat_interval %s: %v", tc.interval, err)
