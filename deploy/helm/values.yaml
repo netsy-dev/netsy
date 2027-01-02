@@ -60,10 +60,11 @@ config: |
     "compaction_interval": "5m"
   }
 
-# Persistent storage for the local SQLite database. Disabled by default —
-# Netsy rebuilds from object storage on startup. Enable for faster restarts.
+# Persistent volumes are required for asynchronous writes. With synchronous
+# writes (replication.quorum: 0), they're optional but speed up Pod recovery.
+# If disabled, config must be strict JSON so Helm can verify the quorum.
 persistence:
-  enabled: false
+  enabled: true
   size: "1Gi"
   # storageClass: ""
 
@@ -90,8 +91,7 @@ podSecurityContext:
   seccompProfile:
     type: RuntimeDefault
 
-# Container security context. Netsy writes only to its data directory, the
-# server token directory and /tmp, which are all volumes.
+# Netsy writes only to mounted volumes: /var/lib/netsy, /run/netsy and /tmp.
 securityContext:
   allowPrivilegeEscalation: false
   readOnlyRootFilesystem: true

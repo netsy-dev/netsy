@@ -1,0 +1,12 @@
+# Netsy <https://netsy.dev>
+# Copyright The Netsy Authors
+# SPDX-License-Identifier: Apache-2.0
+
+persistence:
+  enabled: false
+config: |
+  {
+    "cluster_id": "netsy",
+    "storage": {"bucket_name": "netsy"},
+    "replication": {"quorum": 0}
+  }

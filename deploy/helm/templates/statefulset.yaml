@@ -4,6 +4,15 @@
 
 {{- $fullname := include "netsy.fullname" . }}
 {{- $clusterID := required "clusterID is required" .Values.clusterID }}
+{{- if not .Values.persistence.enabled }}
+  {{- $config := fromJson .Values.config }}
+  {{- if hasKey $config "Error" }}
+    {{- fail "persistence.enabled=false requires config to be strict JSON without comments or trailing commas so Helm can verify replication.quorum" }}
+  {{- end }}
+  {{- if or (not (kindIs "map" $config.replication)) (ne (toJson $config.replication.quorum) "0") }}
+    {{- fail "persistence.enabled=false requires replication.quorum=0" }}
+  {{- end }}
+{{- end }}
 
 apiVersion: apps/v1
 kind: StatefulSet
@@ -13,6 +22,7 @@ metadata:
     {{- include "netsy.labels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.replicas }}
+  podManagementPolicy: Parallel
   serviceName: {{ $fullname }}
   selector:
     matchLabels:
@@ -166,10 +176,10 @@ spec:
               csi.cert-manager.io/renew-before: {{ .Values.tls.renewBefore | quote }}
               csi.cert-manager.io/certificate-file: peer.crt
               csi.cert-manager.io/privatekey-file: peer.key
-        # Holds the s3lect server token. It survives container restarts, so a
-        # restarted Elector reclaims its record straight away, but not pod
-        # replacement, unlike a PersistentVolume that could reach a new pod
-        # while the old one still leads.
+        # Keep the s3lect server token across container restarts so a restarted
+        # Primary can immediately reclaim its lease. Never use a PersistentVolume
+        # here: a replacement Pod could inherit the token while the old Primary
+        # is still running.
         - name: run
           emptyDir: {}
         # Writable /tmp, as the root filesystem is read-only

@@ -16,7 +16,7 @@ The chart deploys Netsy as a StatefulSet, not a Deployment. Netsy nodes require 
 - **Node registration**: each `node_id` is assigned a stable etcd `member_id` in object storage (`members.json`). Random pod names would leak stale registrations on every restart.
 - **Peer discovery**: each node registers in object storage under `nodes/{node_id}.json`. Stable names keep these files valid across restarts.
 
-Persistent storage is not required — Netsy rebuilds its local SQLite database from object storage on startup. The chart uses `emptyDir` by default, with an option to enable PersistentVolumeClaims for faster restarts.
+The StatefulSet starts Pods in parallel so they can reach quorum after an outage. Each Pod keeps its SQLite database on a persistent volume by default.
 
 ## Prerequisites
 
@@ -25,8 +25,11 @@ Persistent storage is not required — Netsy rebuilds its local SQLite database 
 - [cert-manager](https://cert-manager.io/)
 - [cert-manager CSI driver](https://cert-manager.io/docs/usage/csi-driver/) (`csi.cert-manager.io`)
 - Object storage bucket (S3 or GCS) with appropriate IAM permissions
+- A default StorageClass or an explicit `persistence.storageClass` for dynamic volume provisioning, unless using `emptyDir`
 
 ## Install
+
+Already running v1? [Follow the upgrade steps](#upgrade-from-v1). A rolling upgrade is unsafe.
 
 ```bash
 helm install netsy deploy/helm/ --set clusterID=my-cluster
@@ -70,13 +73,15 @@ helm install netsy deploy/helm/ --set clusterID=my-cluster
 
 The default is 3 replicas, which is the minimum for majority quorum (`"quorum": -1`).
 
+`Parallel` lets Kubernetes terminate multiple Pods at once. [Scale down](operations.md#scale-down-to-zero) one Pod at a time. Before stopping the next Pod, confirm the previous Node's registration is gone from `nodes/` and the Cluster has an `Active` Primary.
+
 ### Cluster Config
 
 The cluster config file is provided via the `config` value and mounted as a ConfigMap. See [Configuration](config.md) for the full reference.
 
 ### Persistence
 
-By default, the data directory uses `emptyDir` — Netsy rebuilds from object storage on every restart. Enable persistence for faster restarts by preserving the local SQLite database across pod restarts:
+Quorum writes can be acknowledged before they reach object storage. Keep each Pod's PVC so a replacement with the same Node ID retains those writes.
 
 ```yaml
 persistence:
@@ -84,6 +89,10 @@ persistence:
   size: "1Gi"
   # storageClass: "gp3"
 ```
+
+With synchronous writes (`replication.quorum: 0`), Netsy waits for object storage before acknowledging each write. A PVC is optional but can speed up recovery because a replacement Pod can reuse its SQLite database.
+
+To use `emptyDir`, set `persistence.enabled` to `false` and supply `config` as strict JSON without comments or trailing commas. Helm checks that `replication.quorum` is explicitly `0`. [Drain an existing Cluster](operations.md#change-cluster-settings) before changing quorum.
 
 ### AWS Credentials
 
@@ -152,6 +161,21 @@ This is more stable than pod IP-based addressing — DNS names survive pod resta
 
 The headless service sets `publishNotReadyAddresses: true` so that DNS records are available during pod startup, before the readiness probe passes.
 
+## Upgrade from v1
+
+**Plan for downtime.** A rolling `helm upgrade` would run two incompatible elections against the same data. Pause writes from Clients, verify the Primary has flushed its buffer and suspend any controller that might scale the StatefulSet back up. Keep the same Cluster ID and storage prefix.
+
+For a release and StatefulSet named `netsy`, run these commands in the release namespace:
+
+```bash
+kubectl scale statefulset/netsy --replicas=0
+kubectl wait --for=delete pod -l app.kubernetes.io/instance=netsy --timeout=5m
+```
+
+Confirm every v1 Pod has terminated and the Primary drained successfully. Do not force-delete a stuck Pod.
+
+Kubernetes can't update `podManagementPolicy` in place. Delete the scaled-down StatefulSet, **keep its PVCs**, then run `helm upgrade` with the v2 chart and updated [configuration](config.md). Resume writes after all Pods pass `/readyz`.
+
 ## Values Reference
 
 | Key | Default | Description |
@@ -165,7 +189,7 @@ The headless service sets `publishNotReadyAddresses: true` so that DNS records a
 | `tls.duration` | `2160h` | Pod certificate lifetime (90 days) |
 | `tls.renewBefore` | `720h` | Renew certificates this long before expiry |
 | `config` | See `values.yaml` | Cluster config file content (JSONC) |
-| `persistence.enabled` | `false` | Enable PersistentVolumeClaims for data directory |
+| `persistence.enabled` | `true` | Use a PVC per Pod. Required unless `replication.quorum` is `0`. |
 | `persistence.size` | `1Gi` | PVC size |
 | `persistence.storageClass` | — | PVC storage class |
 | `resources` | `{}` | CPU/memory requests and limits |
