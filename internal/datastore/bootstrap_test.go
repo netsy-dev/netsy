@@ -8,7 +8,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"io"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/podplane/adapters/storage"
@@ -51,6 +53,36 @@ func TestPromoteBootstrapSnapshotCreatesNormalSnapshot(t *testing.T) {
 	if !bytes.Equal(promoted, data) {
 		t.Fatal("promoted snapshot data differs from bootstrap snapshot data")
 	}
+}
+
+// TestBootstrapSnapshotRewind checks that validation stops reading before
+// the uploader rewinds the snapshot.
+func TestBootstrapSnapshotRewind(t *testing.T) {
+	data := marshalBootstrapTestSnapshot(t, []*proto.Record{bootstrapTestRecord(1)})
+	synctest.Test(t, func(t *testing.T) {
+		file := bytes.NewReader(data)
+		// Pause the decoder's next read at the end of the snapshot.
+		r, w := io.Pipe()
+		input := io.MultiReader(file, r, file)
+		result := make(chan error, 1)
+		go func() {
+			_, err := validateBootstrapSnapshot(input)
+			if err == nil {
+				_, err = file.Seek(0, io.SeekStart)
+			}
+			result <- err
+		}()
+
+		synctest.Wait()
+		_ = w.Close()
+		if err := <-result; err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if file.Len() != len(data) {
+			t.Fatalf("after rewind, uploader can read %d of %d bytes", file.Len(), len(data))
+		}
+	})
 }
 
 func TestPromoteBootstrapSnapshotIsIdempotentAfterSnapshotCreated(t *testing.T) {

@@ -150,7 +150,13 @@ func (r *Reader) Read() (record *pb.Record, err error) {
 	return record, nil
 }
 
+// Close validates the footer and stops the decoder from reading ahead
+// so the caller can safely rewind the file.
 func (r *Reader) Close() (results ReadResults, err error) {
+	if r.decompressor != nil {
+		defer r.decompressor.Close()
+	}
+
 	// Check last count matches expected records count from header
 	if r.lastCount != r.expectedRecordsCount {
 		return ReadResults{}, fmt.Errorf("last count %d does not match expected count %d", r.lastCount, r.expectedRecordsCount)
