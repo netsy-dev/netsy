@@ -11,20 +11,22 @@ import (
 	"testing"
 	"time"
 
+	"github.com/podplane/adapters/storage"
+	"github.com/podplane/adapters/storage/memory"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
 	"github.com/netsy-dev/netsy/v2/internal/datafile"
 	"github.com/netsy-dev/netsy/v2/internal/proto"
-	"github.com/netsy-dev/netsy/v2/internal/storage"
-	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 func TestPromoteBootstrapSnapshotCreatesNormalSnapshot(t *testing.T) {
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	data := marshalBootstrapTestSnapshot(t, []*proto.Record{
 		bootstrapTestRecord(1),
 		bootstrapTestRecord(2),
 		bootstrapTestRecord(3),
 	})
-	if err := store.Put(context.Background(), BootstrapSnapshotKey, data); err != nil {
+	if _, err := storage.PutBytes(context.Background(), store, BootstrapSnapshotKey, data); err != nil {
 		t.Fatalf("Put(%s) error = %v", BootstrapSnapshotKey, err)
 	}
 
@@ -42,7 +44,7 @@ func TestPromoteBootstrapSnapshotCreatesNormalSnapshot(t *testing.T) {
 		t.Fatalf("PromoteBootstrapSnapshot() Key = %q, want %q", info.Key, SnapshotKey(3))
 	}
 
-	promoted, _, err := store.Get(context.Background(), SnapshotKey(3))
+	promoted, _, err := storage.ReadAll(context.Background(), store, SnapshotKey(3))
 	if err != nil {
 		t.Fatalf("Get(promoted snapshot) error = %v", err)
 	}
@@ -52,9 +54,9 @@ func TestPromoteBootstrapSnapshotCreatesNormalSnapshot(t *testing.T) {
 }
 
 func TestPromoteBootstrapSnapshotIsIdempotentAfterSnapshotCreated(t *testing.T) {
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	data := marshalBootstrapTestSnapshot(t, []*proto.Record{bootstrapTestRecord(1)})
-	if err := store.Put(context.Background(), BootstrapSnapshotKey, data); err != nil {
+	if _, err := storage.PutBytes(context.Background(), store, BootstrapSnapshotKey, data); err != nil {
 		t.Fatalf("Put(%s) error = %v", BootstrapSnapshotKey, err)
 	}
 
@@ -67,16 +69,16 @@ func TestPromoteBootstrapSnapshotIsIdempotentAfterSnapshotCreated(t *testing.T) 
 }
 
 func TestPromoteBootstrapSnapshotRejectsDifferentExistingTargetSnapshot(t *testing.T) {
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	data := marshalBootstrapTestSnapshot(t, []*proto.Record{bootstrapTestRecord(1)})
-	if err := store.Put(context.Background(), BootstrapSnapshotKey, data); err != nil {
+	if _, err := storage.PutBytes(context.Background(), store, BootstrapSnapshotKey, data); err != nil {
 		t.Fatalf("Put(%s) error = %v", BootstrapSnapshotKey, err)
 	}
 
 	differentRecord := bootstrapTestRecord(1)
 	differentRecord.Value = []byte("different")
 	differentData := marshalBootstrapTestSnapshot(t, []*proto.Record{differentRecord})
-	if err := store.Put(context.Background(), SnapshotKey(1), differentData); err != nil {
+	if _, err := storage.PutBytes(context.Background(), store, SnapshotKey(1), differentData); err != nil {
 		t.Fatalf("Put(existing target snapshot) error = %v", err)
 	}
 
@@ -88,27 +90,27 @@ func TestPromoteBootstrapSnapshotRejectsDifferentExistingTargetSnapshot(t *testi
 func TestPromoteBootstrapSnapshotRejectsNormalHistory(t *testing.T) {
 	tests := []struct {
 		name       string
-		putHistory func(t *testing.T, store storage.ObjectStorage)
+		putHistory func(t *testing.T, store storage.Bucket)
 	}{
 		{
 			name: "different snapshot",
-			putHistory: func(t *testing.T, store storage.ObjectStorage) {
+			putHistory: func(t *testing.T, store storage.Bucket) {
 				t.Helper()
 				data := marshalBootstrapTestSnapshot(t, []*proto.Record{bootstrapTestRecord(1), bootstrapTestRecord(2)})
-				if err := store.Put(context.Background(), SnapshotKey(2), data); err != nil {
+				if _, err := storage.PutBytes(context.Background(), store, SnapshotKey(2), data); err != nil {
 					t.Fatalf("Put(snapshot) error = %v", err)
 				}
 			},
 		},
 		{
 			name: "chunk",
-			putHistory: func(t *testing.T, store storage.ObjectStorage) {
+			putHistory: func(t *testing.T, store storage.Bucket) {
 				t.Helper()
 				key, data, err := MarshalChunk(bootstrapTestRecord(2), "node-a")
 				if err != nil {
 					t.Fatalf("MarshalChunk() error = %v", err)
 				}
-				if err := store.Put(context.Background(), key, data); err != nil {
+				if _, err := storage.PutBytes(context.Background(), store, key, data); err != nil {
 					t.Fatalf("Put(chunk) error = %v", err)
 				}
 			},
@@ -117,9 +119,9 @@ func TestPromoteBootstrapSnapshotRejectsNormalHistory(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			store := storage.NewMemoryStore()
+			store := &memory.Bucket{}
 			data := marshalBootstrapTestSnapshot(t, []*proto.Record{bootstrapTestRecord(1)})
-			if err := store.Put(context.Background(), BootstrapSnapshotKey, data); err != nil {
+			if _, err := storage.PutBytes(context.Background(), store, BootstrapSnapshotKey, data); err != nil {
 				t.Fatalf("Put(%s) error = %v", BootstrapSnapshotKey, err)
 			}
 			tt.putHistory(t, store)
@@ -160,8 +162,8 @@ func TestPromoteBootstrapSnapshotRejectsInvalidFiles(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			store := storage.NewMemoryStore()
-			if err := store.Put(context.Background(), BootstrapSnapshotKey, tt.data); err != nil {
+			store := &memory.Bucket{}
+			if _, err := storage.PutBytes(context.Background(), store, BootstrapSnapshotKey, tt.data); err != nil {
 				t.Fatalf("Put(%s) error = %v", BootstrapSnapshotKey, err)
 			}
 

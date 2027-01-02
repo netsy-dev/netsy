@@ -7,6 +7,7 @@ package primary
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"strings"
 	"sync"
@@ -14,14 +15,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/podplane/adapters/storage"
+	"github.com/podplane/adapters/storage/memory"
+	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
+	"go.etcd.io/etcd/api/v3/mvccpb"
+
 	"github.com/netsy-dev/netsy/v2/internal/config"
 	"github.com/netsy-dev/netsy/v2/internal/datastore"
 	"github.com/netsy-dev/netsy/v2/internal/localdb"
 	"github.com/netsy-dev/netsy/v2/internal/nodestate"
 	"github.com/netsy-dev/netsy/v2/internal/proto"
-	"github.com/netsy-dev/netsy/v2/internal/storage"
-	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
-	"go.etcd.io/etcd/api/v3/mvccpb"
 )
 
 // TestLeaderTxnRequiresActivePrimary verifies that client writes are rejected
@@ -1340,7 +1343,7 @@ func TestBuildTxnResponse(t *testing.T) {
 func TestAmbiguousCommitTransitionsToDraining(t *testing.T) {
 	rawDB := openPrimaryTestDB(t)
 	failingDB := localdb.NewFailingDB(rawDB)
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	state := nodestate.New(slog.Default())
 	cfg := &config.Config{
 		NodeConfig: config.NodeConfig{
@@ -1427,7 +1430,7 @@ func TestLeaderTxnObjectStorageWriteIgnoresClientCancellation(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	store := &cancelDuringPutStore{MemoryStore: storage.NewMemoryStore(), cancel: cancel}
+	store := &cancelDuringPutStore{cancel: cancel}
 	cfg := &config.Config{
 		NodeConfig: config.NodeConfig{
 			NodeID:  "node-a",
@@ -1479,7 +1482,7 @@ func TestLeaderTxnSyncWriteFlushesBufferedRecords(t *testing.T) {
 		t.Fatalf("SetPrimary(Active) error = %v", err)
 	}
 
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	cfg := &config.Config{
 		NodeConfig: config.NodeConfig{
 			NodeID:  "node-a",
@@ -1524,7 +1527,7 @@ func TestLeaderTxnSyncWriteFlushesBufferedRecords(t *testing.T) {
 		t.Fatalf("LeaderTxn() error = %v", err)
 	}
 
-	data, _, err := store.Get(context.Background(), datastore.ChunkKey(2))
+	data, _, err := storage.ReadAll(context.Background(), store, datastore.ChunkKey(2))
 	if err != nil {
 		t.Fatalf("Get(chunk 2) error = %v", err)
 	}
@@ -1549,7 +1552,7 @@ func TestLeaderTxnSyncWriteFailureKeepsBufferedRecords(t *testing.T) {
 		t.Fatalf("SetPrimary(Active) error = %v", err)
 	}
 
-	store := &failingPutStore{MemoryStore: storage.NewMemoryStore(), err: errors.New("upload failed")}
+	store := &failingPutStore{err: errors.New("upload failed")}
 	cfg := &config.Config{
 		NodeConfig: config.NodeConfig{
 			NodeID:  "node-a",
@@ -1606,22 +1609,22 @@ func TestLeaderTxnSyncWriteFailureKeepsBufferedRecords(t *testing.T) {
 // an upload that reached object storage but whose response was lost. The
 // next transientFailures writes then fail without storing anything.
 type storedThenFailedStore struct {
-	*storage.MemoryStore
+	memory.Bucket
 	failed            atomic.Bool
 	transientFailures atomic.Int32
 }
 
-// PutIfMatch stores the object and fails the first write that succeeded,
+// Put stores the object and fails the first write that succeeded,
 // then fails the configured number of later writes.
-func (s *storedThenFailedStore) PutIfMatch(ctx context.Context, key string, data []byte, etag string) error {
+func (s *storedThenFailedStore) Put(ctx context.Context, key string, body io.Reader, size int64, opts ...storage.PutOption) (storage.ObjectInfo, error) {
 	if s.failed.Load() && s.transientFailures.Add(-1) >= 0 {
-		return errors.New("transient upload failure")
+		return storage.ObjectInfo{}, errors.New("transient upload failure")
 	}
-	err := s.MemoryStore.PutIfMatch(ctx, key, data, etag)
+	info, err := s.Bucket.Put(ctx, key, body, size, opts...)
 	if err == nil && !s.failed.Swap(true) {
-		return errors.New("response lost after upload")
+		return storage.ObjectInfo{}, errors.New("response lost after upload")
 	}
-	return err
+	return info, err
 }
 
 // TestSyncWriteAcceptsChunkAlreadyStored verifies that a synchronous upload
@@ -1648,7 +1651,7 @@ func TestSyncWriteAcceptsChunkAlreadyStored(t *testing.T) {
 				t.Fatalf("SetPrimary(Active) error = %v", err)
 			}
 
-			store := &storedThenFailedStore{MemoryStore: storage.NewMemoryStore()}
+			store := &storedThenFailedStore{}
 			store.transientFailures.Store(tt.transientFailures)
 			cfg := &config.Config{
 				NodeConfig: config.NodeConfig{NodeID: "node-a", DataDir: t.TempDir()},
@@ -1709,9 +1712,8 @@ func TestLeaderTxnContextCanceledBeforeAdmissionDoesNotWrite(t *testing.T) {
 	}
 
 	store := &blockingPutStore{
-		MemoryStore: storage.NewMemoryStore(),
-		entered:     make(chan struct{}),
-		release:     make(chan struct{}),
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
 	}
 	cfg := &config.Config{
 		NodeConfig: config.NodeConfig{
@@ -1780,35 +1782,35 @@ func TestLeaderTxnContextCanceledBeforeAdmissionDoesNotWrite(t *testing.T) {
 }
 
 type cancelDuringPutStore struct {
-	*storage.MemoryStore
+	memory.Bucket
 	cancel context.CancelFunc
 }
 
-// PutIfMatch cancels the client while the durable write is in flight.
-func (s *cancelDuringPutStore) PutIfMatch(ctx context.Context, key string, data []byte, etag string) error {
+// Put cancels the client while the durable write is in flight.
+func (s *cancelDuringPutStore) Put(ctx context.Context, key string, body io.Reader, size int64, opts ...storage.PutOption) (storage.ObjectInfo, error) {
 	s.cancel()
 	select {
 	case <-ctx.Done():
-		return ctx.Err()
+		return storage.ObjectInfo{}, ctx.Err()
 	case <-time.After(10 * time.Millisecond):
-		return s.MemoryStore.PutIfMatch(ctx, key, data, etag)
+		return s.Bucket.Put(ctx, key, body, size, opts...)
 	}
 }
 
 type blockingPutStore struct {
-	*storage.MemoryStore
+	memory.Bucket
 	once    sync.Once
 	entered chan struct{}
 	release chan struct{}
 }
 
-// PutIfMatch holds the first upload until the test releases it.
-func (s *blockingPutStore) PutIfMatch(ctx context.Context, key string, data []byte, etag string) error {
+// Put holds the first upload until the test releases it.
+func (s *blockingPutStore) Put(ctx context.Context, key string, body io.Reader, size int64, opts ...storage.PutOption) (storage.ObjectInfo, error) {
 	s.once.Do(func() {
 		close(s.entered)
 		<-s.release
 	})
-	return s.MemoryStore.PutIfMatch(ctx, key, data, etag)
+	return s.Bucket.Put(ctx, key, body, size, opts...)
 }
 
 // createTxnRequest builds a valid etcd-compatible create TxnRequest.

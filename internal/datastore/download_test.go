@@ -13,16 +13,18 @@ import (
 
 	"log/slog"
 
+	"github.com/podplane/adapters/storage"
+	"github.com/podplane/adapters/storage/memory"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
 	"github.com/netsy-dev/netsy/v2/internal/datafile"
 	pb "github.com/netsy-dev/netsy/v2/internal/proto"
-	"github.com/netsy-dev/netsy/v2/internal/storage"
-	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // TestDownloadAndReplayFile downloads a chunk file from object storage and
 // passes its records to the replay function.
 func TestDownloadAndReplayFile(t *testing.T) {
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	record := &pb.Record{
 		Revision:       1,
 		Key:            []byte("key"),
@@ -35,7 +37,7 @@ func TestDownloadAndReplayFile(t *testing.T) {
 	}
 
 	payload := encodeDatastoreTestFile(t, pb.FileKind_KIND_CHUNK, record)
-	if err := store.Put(context.Background(), ChunkKey(record.GetRevision()), payload); err != nil {
+	if _, err := storage.PutBytes(context.Background(), store, ChunkKey(record.GetRevision()), payload); err != nil {
 		t.Fatalf("store.Put() error = %v", err)
 	}
 

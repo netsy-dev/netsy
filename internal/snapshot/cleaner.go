@@ -6,14 +6,16 @@ package snapshot
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/podplane/adapters/storage"
+
 	"github.com/netsy-dev/netsy/v2/internal/config"
 	"github.com/netsy-dev/netsy/v2/internal/datastore"
-	"github.com/netsy-dev/netsy/v2/internal/storage"
 )
 
 // Cleaner runs chunk cleanup independently of snapshot creation, on its
@@ -28,7 +30,7 @@ import (
 type Cleaner struct {
 	logger        *slog.Logger
 	config        *config.Config
-	storageClient storage.ObjectStorage
+	storageClient storage.Bucket
 	metrics       *Metrics
 
 	wake chan struct{} // buffered(1): non-blocking "there's new work" signal
@@ -47,7 +49,7 @@ type Cleaner struct {
 }
 
 // NewCleaner creates a new chunk cleanup worker.
-func NewCleaner(logger *slog.Logger, cfg *config.Config, storageClient storage.ObjectStorage, snapshotMetrics *Metrics) *Cleaner {
+func NewCleaner(logger *slog.Logger, cfg *config.Config, storageClient storage.Bucket, snapshotMetrics *Metrics) *Cleaner {
 	ctx, cancel := context.WithCancel(context.Background())
 	retryDelay := cfg.Snapshot.CleanupRetryInterval.Duration
 	if retryDelay <= 0 {
@@ -291,30 +293,20 @@ func (c *Cleaner) performCleanup(upToRevision int64) {
 		}
 		batch := keys[i:end]
 
-		failedKeys, err := c.storageClient.DeleteBatch(c.ctx, batch)
-		if err != nil {
+		batchFailed := 0
+		if err := storage.DeleteBatch(c.ctx, c.storageClient, batch); err != nil {
 			c.logger.Warn("chunk cleanup: delete batch failed", "batch_size", len(batch), "error", err)
-			failed += len(batch)
-			if c.metrics != nil {
-				c.metrics.ChunksFailed.Add(float64(len(batch)))
+			batchFailed = len(batch)
+			if partial, ok := errors.AsType[*storage.BatchDeleteError](err); ok && len(partial.Errs) > 0 {
+				batchFailed = len(partial.Errs)
 			}
-		} else {
-			failedSet := make(map[string]struct{}, len(failedKeys))
-			for _, k := range failedKeys {
-				failedSet[k] = struct{}{}
-			}
-			for _, key := range batch {
-				if _, isFailed := failedSet[key]; isFailed {
-					failed++
-					if c.metrics != nil {
-						c.metrics.ChunksFailed.Inc()
-					}
-					continue
-				}
-				succeeded++
-				if c.metrics != nil && strategy != "direct" {
-					c.metrics.ChunksDeleted.Inc()
-				}
+		}
+		failed += batchFailed
+		succeeded += len(batch) - batchFailed
+		if c.metrics != nil {
+			c.metrics.ChunksFailed.Add(float64(batchFailed))
+			if strategy != "direct" {
+				c.metrics.ChunksDeleted.Add(float64(len(batch) - batchFailed))
 			}
 		}
 
@@ -400,7 +392,7 @@ func (c *Cleaner) resolveStrategy() string {
 	case "list":
 		return "list"
 	default:
-		if c.storageClient.BulkDeleteLimit() > 0 {
+		if storage.Supports(c.storageClient, storage.FeatureDeleteBatch) {
 			return "direct"
 		}
 		return "list"

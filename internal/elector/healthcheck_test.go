@@ -12,7 +12,7 @@ import (
 
 	"github.com/netsy-dev/netsy/v2/internal/nodestate"
 	"github.com/netsy-dev/netsy/v2/internal/peerclient"
-	"github.com/netsy-dev/netsy/v2/internal/storage"
+	"github.com/podplane/adapters/storage/memory"
 )
 
 // newTestServer builds a local Elector with no automatic deregistration.
@@ -23,7 +23,7 @@ func newTestServer(heartbeatInterval time.Duration, degradationCount int) *Serve
 	return NewServer(
 		slog.Default(),
 		"test-cluster",
-		storage.NewMemoryStore(),
+		&memory.Bucket{},
 		state,
 		heartbeatInterval,
 		0, // deregTimeout
@@ -136,7 +136,7 @@ func TestCheckNodeHealthDeregistersAfterTimeout(t *testing.T) {
 	srv := NewServer(
 		slog.Default(),
 		"test-cluster",
-		storage.NewMemoryStore(),
+		&memory.Bucket{},
 		state,
 		50*time.Millisecond,
 		100*time.Millisecond, // deregTimeout
@@ -169,7 +169,7 @@ func TestCheckNodeHealthKeepsDegradedBeforeTimeout(t *testing.T) {
 	srv := NewServer(
 		slog.Default(),
 		"test-cluster",
-		storage.NewMemoryStore(),
+		&memory.Bucket{},
 		state,
 		50*time.Millisecond,
 		time.Hour, // deregTimeout — far in the future
@@ -239,7 +239,7 @@ func TestCheckNodeHealthClearsPrimaryOnDeregistration(t *testing.T) {
 	srv := NewServer(
 		slog.Default(),
 		"test-cluster",
-		storage.NewMemoryStore(),
+		&memory.Bucket{},
 		state,
 		50*time.Millisecond,
 		100*time.Millisecond, // deregTimeout

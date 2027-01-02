@@ -8,17 +8,15 @@ import (
 	"context"
 	"testing"
 
-	"github.com/netsy-dev/netsy/v2/internal/storage"
+	"github.com/podplane/adapters/storage"
 )
 
 func TestListSnapshots(t *testing.T) {
-	store := &mockStorage{
-		objects: []storage.ObjectInfo{
-			{Key: "snapshots/0000000000000000100.netsy", Size: 1000},
-			{Key: "snapshots/0000000000000000300.netsy", Size: 3000},
-			{Key: "snapshots/0000000000000000200.netsy", Size: 2000},
-		},
-	}
+	store := newPagedBucket(t, []storage.ObjectInfo{
+		{Key: "snapshots/0000000000000000100.netsy", Size: 1000},
+		{Key: "snapshots/0000000000000000300.netsy", Size: 3000},
+		{Key: "snapshots/0000000000000000200.netsy", Size: 2000},
+	})
 
 	snapshots, err := ListSnapshots(context.Background(), store)
 	if err != nil {
@@ -42,13 +40,11 @@ func TestListSnapshots(t *testing.T) {
 }
 
 func TestGetLatestSnapshot_Found(t *testing.T) {
-	store := &mockStorage{
-		objects: []storage.ObjectInfo{
-			{Key: "snapshots/0000000000000000100.netsy", Size: 1000},
-			{Key: "snapshots/0000000000000000300.netsy", Size: 3000},
-			{Key: "snapshots/0000000000000000200.netsy", Size: 2000},
-		},
-	}
+	store := newPagedBucket(t, []storage.ObjectInfo{
+		{Key: "snapshots/0000000000000000100.netsy", Size: 1000},
+		{Key: "snapshots/0000000000000000300.netsy", Size: 3000},
+		{Key: "snapshots/0000000000000000200.netsy", Size: 2000},
+	})
 
 	info, err := GetLatestSnapshot(context.Background(), store)
 	if err != nil {
@@ -67,7 +63,7 @@ func TestGetLatestSnapshot_Found(t *testing.T) {
 }
 
 func TestGetLatestSnapshot_NotFound(t *testing.T) {
-	store := &mockStorage{objects: []storage.ObjectInfo{}}
+	store := newPagedBucket(t, nil)
 
 	info, err := GetLatestSnapshot(context.Background(), store)
 	if err != nil {
@@ -80,13 +76,11 @@ func TestGetLatestSnapshot_NotFound(t *testing.T) {
 }
 
 func TestListSnapshots_SkipsInvalidFiles(t *testing.T) {
-	store := &mockStorage{
-		objects: []storage.ObjectInfo{
-			{Key: "snapshots/0000000000000000100.netsy", Size: 1000},
-			{Key: "snapshots/notanumber.netsy", Size: 500},
-			{Key: "snapshots/readme.txt", Size: 100},
-		},
-	}
+	store := newPagedBucket(t, []storage.ObjectInfo{
+		{Key: "snapshots/0000000000000000100.netsy", Size: 1000},
+		{Key: "snapshots/notanumber.netsy", Size: 500},
+		{Key: "snapshots/readme.txt", Size: 100},
+	})
 
 	snapshots, err := ListSnapshots(context.Background(), store)
 	if err != nil {

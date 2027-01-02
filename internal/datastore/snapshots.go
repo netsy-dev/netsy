@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/netsy-dev/netsy/v2/internal/storage"
+	"github.com/podplane/adapters/storage"
 )
 
 // LatestSnapshotInfo contains information about the latest snapshot
@@ -26,14 +26,12 @@ func SnapshotKey(revision int64) string {
 }
 
 // ListSnapshots returns all snapshot files sorted by revision (newest first)
-func ListSnapshots(ctx context.Context, store storage.ObjectStorage) ([]FileInfo, error) {
-	objects, err := store.List(ctx, "snapshots/")
-	if err != nil {
-		return nil, fmt.Errorf("failed to list snapshot objects: %w", err)
-	}
-
+func ListSnapshots(ctx context.Context, store storage.Bucket) ([]FileInfo, error) {
 	var snapshots []FileInfo
-	for _, obj := range objects {
+	for obj, err := range storage.Objects(ctx, store, "snapshots/") {
+		if err != nil {
+			return nil, fmt.Errorf("failed to list snapshot objects: %w", err)
+		}
 		rev, ok := parseRevisionFromKey(obj.Key)
 		if !ok {
 			continue
@@ -49,7 +47,7 @@ func ListSnapshots(ctx context.Context, store storage.ObjectStorage) ([]FileInfo
 }
 
 // GetLatestSnapshot returns information about the latest snapshot, or Found=false if none exists
-func GetLatestSnapshot(ctx context.Context, store storage.ObjectStorage) (*LatestSnapshotInfo, error) {
+func GetLatestSnapshot(ctx context.Context, store storage.Bucket) (*LatestSnapshotInfo, error) {
 	snapshots, err := ListSnapshots(ctx, store)
 	if err != nil {
 		return nil, err

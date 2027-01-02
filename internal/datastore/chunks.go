@@ -11,9 +11,10 @@ import (
 	"fmt"
 	"sort"
 
+	"github.com/podplane/adapters/storage"
+
 	"github.com/netsy-dev/netsy/v2/internal/datafile"
 	pb "github.com/netsy-dev/netsy/v2/internal/proto"
-	"github.com/netsy-dev/netsy/v2/internal/storage"
 )
 
 // MarshalChunk serialises a single record into the chunk datafile format,
@@ -65,14 +66,12 @@ func ChunkKey(revision int64) string {
 }
 
 // ListChunks returns chunk files with revision > fromRevision, sorted oldest first
-func ListChunks(ctx context.Context, store storage.ObjectStorage, fromRevision int64) ([]FileInfo, error) {
-	objects, err := store.List(ctx, "chunks/")
-	if err != nil {
-		return nil, fmt.Errorf("failed to list chunk objects: %w", err)
-	}
-
+func ListChunks(ctx context.Context, store storage.Bucket, fromRevision int64) ([]FileInfo, error) {
 	var chunks []FileInfo
-	for _, obj := range objects {
+	for obj, err := range storage.Objects(ctx, store, "chunks/") {
+		if err != nil {
+			return nil, fmt.Errorf("failed to list chunk objects: %w", err)
+		}
 		rev, ok := parseRevisionFromKey(obj.Key)
 		if !ok {
 			continue
@@ -90,14 +89,12 @@ func ListChunks(ctx context.Context, store storage.ObjectStorage, fromRevision i
 }
 
 // ListChunksForCleanup returns chunk files with revision <= upToRevision, sorted oldest first
-func ListChunksForCleanup(ctx context.Context, store storage.ObjectStorage, upToRevision int64) ([]FileInfo, error) {
-	objects, err := store.List(ctx, "chunks/")
-	if err != nil {
-		return nil, fmt.Errorf("failed to list chunk objects for cleanup: %w", err)
-	}
-
+func ListChunksForCleanup(ctx context.Context, store storage.Bucket, upToRevision int64) ([]FileInfo, error) {
 	var chunks []FileInfo
-	for _, obj := range objects {
+	for obj, err := range storage.Objects(ctx, store, "chunks/") {
+		if err != nil {
+			return nil, fmt.Errorf("failed to list chunk objects for cleanup: %w", err)
+		}
 		rev, ok := parseRevisionFromKey(obj.Key)
 		if !ok {
 			continue

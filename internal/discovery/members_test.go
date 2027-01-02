@@ -9,11 +9,12 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/netsy-dev/netsy/v2/internal/storage"
+	"github.com/podplane/adapters/storage"
+	"github.com/podplane/adapters/storage/memory"
 )
 
 func TestReadMembersFile_NotFound(t *testing.T) {
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 
 	_, err := ReadMembersFile(context.Background(), store)
 	if !errors.Is(err, storage.ErrNotFound) {
@@ -22,7 +23,7 @@ func TestReadMembersFile_NotFound(t *testing.T) {
 }
 
 func TestWriteMembersFile_CreateNew(t *testing.T) {
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	mf := MembersFile{
 		ClusterID: "cluster-1",
 		Members:   map[string]uint64{"node-1": 12345},
@@ -43,13 +44,13 @@ func TestWriteMembersFile_CreateNew(t *testing.T) {
 	if got.Members["node-1"] != 12345 {
 		t.Errorf("Members[node-1] = %d, want %d", got.Members["node-1"], 12345)
 	}
-	if got.ETag == "" {
-		t.Error("expected non-empty ETag after read")
+	if got.Version == "" {
+		t.Error("expected non-empty version after read")
 	}
 }
 
 func TestWriteMembersFile_PreconditionFail(t *testing.T) {
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	mf := MembersFile{
 		ClusterID: "cluster-1",
 		Members:   map[string]uint64{"node-1": 12345},
@@ -60,10 +61,10 @@ func TestWriteMembersFile_PreconditionFail(t *testing.T) {
 		t.Fatalf("first write error = %v", err)
 	}
 
-	// Creating again with empty ETag should fail.
+	// Creating again with empty version should fail.
 	err := WriteMembersFile(context.Background(), store, mf)
-	if !errors.Is(err, storage.ErrPrecondition) {
-		t.Fatalf("expected ErrPrecondition, got %v", err)
+	if !errors.Is(err, storage.ErrPreconditionFailed) {
+		t.Fatalf("expected ErrPreconditionFailed, got %v", err)
 	}
 }
 

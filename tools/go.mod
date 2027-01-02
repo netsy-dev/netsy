@@ -2,7 +2,7 @@
 // Copyright The Netsy Authors
 // SPDX-License-Identifier: Apache-2.0
 
-module github.com/netsy-dev/netsy/tools
+module github.com/netsy-dev/netsy/v2/tools
 
 go 1.27.4
 

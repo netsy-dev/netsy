@@ -13,7 +13,7 @@ import (
 	"github.com/netsy-dev/netsy/v2/internal/datastore"
 	"github.com/netsy-dev/netsy/v2/internal/discovery"
 	"github.com/netsy-dev/netsy/v2/internal/nodestate"
-	"github.com/netsy-dev/netsy/v2/internal/storage"
+	"github.com/podplane/adapters/storage"
 )
 
 // Bootstrap loads the node map from object storage when this node acquires

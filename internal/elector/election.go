@@ -12,14 +12,15 @@ import (
 	"os"
 	"time"
 
-	"github.com/podplane/s3lect"
+	"github.com/podplane/adapters/coordination"
+	"github.com/podplane/s3lect/v3"
 
 	"github.com/netsy-dev/netsy/v2/internal/config"
 	"github.com/netsy-dev/netsy/v2/internal/metrics"
 	"github.com/netsy-dev/netsy/v2/internal/nodestate"
 	"github.com/netsy-dev/netsy/v2/internal/peerclient"
 	"github.com/netsy-dev/netsy/v2/internal/proto"
-	"github.com/netsy-dev/netsy/v2/internal/storage"
+	"github.com/podplane/adapters/storage"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
@@ -32,7 +33,7 @@ type Runner struct {
 	logger       *slog.Logger
 	nodeID       string
 	peerAddr     string
-	elector      s3lect.Elector
+	elector      *s3lect.Elector
 	healthSrv    *s3lect.HealthServer
 	state        *nodestate.State
 	server       *Server
@@ -46,7 +47,7 @@ func New(
 	logger *slog.Logger,
 	cfg *config.Config,
 	state *nodestate.State,
-	store storage.ObjectStorage,
+	store storage.Bucket,
 	serverCert *tls.Certificate,
 	localStartTime int64,
 	localDB RevisionSource,
@@ -65,8 +66,8 @@ func New(
 		state:    state,
 	}
 
-	electorCfg := &s3lect.ElectorConfig{
-		LockfilePath:        lockfilePath,
+	electorCfg := &s3lect.Config{
+		LockfileKey:         lockfilePath,
 		ServerID:            cfg.NodeID,
 		ServerTokenPath:     cfg.ServerTokenPath,
 		ServerAddr:          cfg.AdvertiseElection,
@@ -86,10 +87,14 @@ func New(
 		},
 	}
 
-	elector, err := s3lect.NewS3Elector(s3lect.S3ElectorOptions{
-		Config:  electorCfg,
-		Storage: store,
-		Logger:  logger.With("component", "s3lect"),
+	backend := coordination.FromBucket(store)
+	if err := coordination.Check(context.Background(), backend, lockfilePath+".check"); err != nil {
+		return nil, fmt.Errorf("check object storage: %w", err)
+	}
+	elector, err := s3lect.New(s3lect.Options{
+		Config: electorCfg,
+		Store:  backend,
+		Logger: logger.With("component", "s3lect"),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create s3lect elector: %w", err)
@@ -130,7 +135,7 @@ func New(
 		retryMetrics,
 	)
 	r.server.bootstrapTempDir = cfg.DataDir
-	r.server.leadership = elector.GetLeadershipStatus
+	r.server.leadership = elector.Status
 
 	return r, nil
 }
@@ -165,17 +170,26 @@ func (r *Runner) Start(ctx context.Context) error {
 // node even though it isn't the leader. That record belongs to the node's
 // previous process, so keep waiting until it times out and a real Elector
 // emerges.
-func (r *Runner) WaitForFirstElection(ctx context.Context) (*s3lect.LeadershipStatus, error) {
+func (r *Runner) WaitForFirstElection(ctx context.Context) (s3lect.LeadershipStatus, error) {
+	return waitForHolder(ctx, r.elector, r.nodeID)
+}
+
+// electionWaiter reports election results as they become available.
+type electionWaiter interface {
+	WaitForNextElection(context.Context, time.Time) (s3lect.LeadershipStatus, error)
+}
+
+// waitForHolder ignores a lease left by an earlier process with the same Node ID.
+func waitForHolder(ctx context.Context, lease electionWaiter, nodeID string) (s3lect.LeadershipStatus, error) {
 	var since time.Time
 	for {
-		status, err := r.elector.WaitForNextElection(ctx, since)
+		status, err := lease.WaitForNextElection(ctx, since)
 		if err != nil {
-			return nil, err
+			return s3lect.LeadershipStatus{}, err
 		}
-		if status.IsLeader || (status.LeaderID != "" && status.LeaderID != r.nodeID) {
+		if status.IsLeader || (status.LeaderID != "" && status.LeaderID != nodeID) {
 			return status, nil
 		}
-		r.logger.Info("waiting for the elector record to time out", "leader_id", status.LeaderID)
 		since = time.Now()
 	}
 }
@@ -187,7 +201,7 @@ func (r *Runner) IsLeader() bool {
 
 // LeaderID returns the node ID of the current Elector.
 func (r *Runner) LeaderID() string {
-	return r.elector.LeaderID()
+	return r.elector.Status().LeaderID
 }
 
 // ElectorServer returns the Elector gRPC server for registration with a

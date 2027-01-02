@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/podplane/s3lect"
+	"github.com/podplane/s3lect/v3"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -23,7 +23,7 @@ import (
 	"github.com/netsy-dev/netsy/v2/internal/nodestate"
 	"github.com/netsy-dev/netsy/v2/internal/peerclient"
 	"github.com/netsy-dev/netsy/v2/internal/proto"
-	"github.com/netsy-dev/netsy/v2/internal/storage"
+	"github.com/podplane/adapters/storage"
 )
 
 // RevisionSource provides the latest revision for election tie-breaking.
@@ -46,7 +46,7 @@ type Server struct {
 
 	logger            *slog.Logger
 	clusterID         string
-	store             storage.ObjectStorage
+	store             storage.Bucket
 	bootstrapTempDir  string
 	state             *nodestate.State
 	nodeMap           *NodeMap
@@ -67,7 +67,7 @@ type Server struct {
 	// after the Primary has been cleared from ClusterState.
 	previousPrimary atomic.Pointer[nodestate.NodeInfo]
 
-	leadership func() *s3lect.LeadershipStatus
+	leadership func() s3lect.LeadershipStatus
 
 	// pushMu serializes cluster state pushes, so a node count push never
 	// overtakes an election or clear-primary push.
@@ -98,7 +98,7 @@ func (s *Server) storePreviousPrimary(prev nodestate.NodeInfo) {
 func NewServer(
 	logger *slog.Logger,
 	clusterID string,
-	store storage.ObjectStorage,
+	store storage.Bucket,
 	state *nodestate.State,
 	heartbeatInterval time.Duration,
 	deregTimeout time.Duration,
@@ -333,7 +333,7 @@ func (s *Server) allocateOrReuseMemberID(ctx context.Context, nodeID string) (me
 		mf.Members[nodeID] = newID
 
 		if err := discovery.WriteMembersFile(ctx, s.store, mf); err != nil {
-			if errors.Is(err, storage.ErrPrecondition) {
+			if errors.Is(err, storage.ErrPreconditionFailed) {
 				if s.retryMetrics != nil {
 					s.retryMetrics.Inc("node_registration")
 				}

@@ -9,25 +9,24 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/netsy-dev/netsy/v2/internal/storage"
+	"github.com/podplane/adapters/storage"
 )
 
 const membersFilePath = "members.json"
 
-// MembersFile is the JSON structure stored at members.json. The ETag field
-// tracks the object storage version for conditional writes and is not
-// serialised to JSON.
+// MembersFile maps Node IDs to stable etcd member IDs in members.json.
+// Version tracks the object version for conditional writes and isn't stored in JSON.
 type MembersFile struct {
 	ClusterID string            `json:"cluster_id"`
 	Members   map[string]uint64 `json:"members"` // node_id -> member_id
-	ETag      string            `json:"-"`
+	Version   storage.Version   `json:"-"`
 }
 
 // ReadMembersFile reads and unmarshals the members file from object storage.
-// The returned MembersFile carries the ETag for subsequent conditional writes.
+// The returned MembersFile carries the version for subsequent conditional writes.
 // Returns storage.ErrNotFound if the file does not exist.
-func ReadMembersFile(ctx context.Context, store storage.ObjectStorage) (MembersFile, error) {
-	data, etag, err := store.Get(ctx, membersFilePath)
+func ReadMembersFile(ctx context.Context, store storage.Bucket) (MembersFile, error) {
+	data, info, err := storage.ReadAll(ctx, store, membersFilePath)
 	if err != nil {
 		return MembersFile{}, err
 	}
@@ -36,19 +35,26 @@ func ReadMembersFile(ctx context.Context, store storage.ObjectStorage) (MembersF
 	if err := json.Unmarshal(data, &mf); err != nil {
 		return MembersFile{}, fmt.Errorf("discovery: unmarshal members file: %w", err)
 	}
-	mf.ETag = etag
+	mf.Version = info.Version
 	return mf, nil
 }
 
-// WriteMembersFile writes the members file to object storage using PutIfMatch
-// for conditional write semantics. An empty ETag on the MembersFile means the
-// file must not exist (create-only).
-func WriteMembersFile(ctx context.Context, store storage.ObjectStorage, mf MembersFile) error {
+// writeCondition creates a new object or replaces only the version we read.
+func writeCondition(version storage.Version) storage.PutOption {
+	if version == "" {
+		return storage.IfNotExist()
+	}
+	return storage.IfMatch(version)
+}
+
+// WriteMembersFile replaces members.json only if its version still matches.
+// With an empty Version, it creates the file only if it doesn't already exist.
+func WriteMembersFile(ctx context.Context, store storage.Bucket, mf MembersFile) error {
 	data, err := json.Marshal(mf)
 	if err != nil {
 		return fmt.Errorf("discovery: marshal members file: %w", err)
 	}
-	if err := store.PutIfMatch(ctx, membersFilePath, data, mf.ETag); err != nil {
+	if _, err := storage.PutBytes(ctx, store, membersFilePath, data, writeCondition(mf.Version)); err != nil {
 		return fmt.Errorf("discovery: write members file: %w", err)
 	}
 	return nil

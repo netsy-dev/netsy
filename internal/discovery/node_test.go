@@ -6,9 +6,11 @@ package discovery
 
 import (
 	"context"
+	"errors"
 	"testing"
 
-	"github.com/netsy-dev/netsy/v2/internal/storage"
+	"github.com/podplane/adapters/storage"
+	"github.com/podplane/adapters/storage/memory"
 )
 
 func TestNodePath(t *testing.T) {
@@ -20,7 +22,7 @@ func TestNodePath(t *testing.T) {
 }
 
 func TestWriteNodeRegistration_New(t *testing.T) {
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	reg := NodeRegistration{
 		NodeID:                 "node-1",
 		ClientAdvertiseAddress: "https://client:2379",
@@ -41,7 +43,7 @@ func TestWriteNodeRegistration_New(t *testing.T) {
 }
 
 func TestWriteNodeRegistration_Equivalent(t *testing.T) {
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	reg := NodeRegistration{
 		NodeID:                 "node-1",
 		ClientAdvertiseAddress: "https://client:2379",
@@ -59,7 +61,7 @@ func TestWriteNodeRegistration_Equivalent(t *testing.T) {
 }
 
 func TestWriteNodeRegistration_DifferentAddresses(t *testing.T) {
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	reg := NodeRegistration{
 		NodeID:                 "node-1",
 		ClientAdvertiseAddress: "https://client:2379",
@@ -78,16 +80,16 @@ func TestWriteNodeRegistration_DifferentAddresses(t *testing.T) {
 }
 
 func TestReadNodeRegistration_NotFound(t *testing.T) {
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 
 	_, err := ReadNodeRegistration(context.Background(), store, "missing")
-	if err != storage.ErrNotFound {
+	if !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("expected ErrNotFound, got %v", err)
 	}
 }
 
 func TestListNodeRegistrations(t *testing.T) {
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 
 	reg1 := NodeRegistration{NodeID: "node-1", ClientAdvertiseAddress: "a", PeerAdvertiseAddress: "b"}
 	reg2 := NodeRegistration{NodeID: "node-2", ClientAdvertiseAddress: "c", PeerAdvertiseAddress: "d"}
@@ -100,7 +102,7 @@ func TestListNodeRegistrations(t *testing.T) {
 	}
 
 	// Add a malformed entry that should be skipped.
-	_ = store.Put(context.Background(), "nodes/bad.json", []byte("not json"))
+	_, _ = storage.PutBytes(context.Background(), store, "nodes/bad.json", []byte("not json"))
 
 	regs, err := ListNodeRegistrations(context.Background(), store)
 	if err != nil {
@@ -112,7 +114,7 @@ func TestListNodeRegistrations(t *testing.T) {
 }
 
 func TestDeleteNodeRegistration(t *testing.T) {
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	reg := NodeRegistration{NodeID: "node-1", ClientAdvertiseAddress: "a", PeerAdvertiseAddress: "b"}
 
 	if err := WriteNodeRegistration(context.Background(), store, reg); err != nil {
@@ -122,7 +124,7 @@ func TestDeleteNodeRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := ReadNodeRegistration(context.Background(), store, "node-1")
-	if err != storage.ErrNotFound {
+	if !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("expected ErrNotFound after delete, got %v", err)
 	}
 }

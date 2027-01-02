@@ -11,10 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/podplane/adapters/storage/memory"
+	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
+
 	"github.com/netsy-dev/netsy/v2/internal/config"
 	"github.com/netsy-dev/netsy/v2/internal/nodestate"
-	"github.com/netsy-dev/netsy/v2/internal/storage"
-	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
 )
 
 // TestRequiredReceipts counts the replicas needed in addition to the Primary.
@@ -193,7 +194,7 @@ func TestReceiptCollectorIgnoresReceiptAfterDone(t *testing.T) {
 // reused on retry via Path 1.
 func TestQuorumRollbackAndRetryViaPath1(t *testing.T) {
 	db := openPrimaryTestDB(t)
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	state := nodestate.New(slog.Default())
 	cfg := &config.Config{
 		NodeConfig: config.NodeConfig{

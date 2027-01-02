@@ -21,6 +21,7 @@ import (
 	"github.com/netsy-dev/netsy/v2/internal/buildvars"
 	"github.com/netsy-dev/netsy/v2/internal/clientapi"
 	"github.com/netsy-dev/netsy/v2/internal/config"
+	"github.com/netsy-dev/netsy/v2/internal/datastore"
 	"github.com/netsy-dev/netsy/v2/internal/discovery"
 	"github.com/netsy-dev/netsy/v2/internal/elector"
 	"github.com/netsy-dev/netsy/v2/internal/healthserver"
@@ -35,7 +36,6 @@ import (
 	"github.com/netsy-dev/netsy/v2/internal/proto"
 	"github.com/netsy-dev/netsy/v2/internal/replication"
 	"github.com/netsy-dev/netsy/v2/internal/snapshot"
-	"github.com/netsy-dev/netsy/v2/internal/storage"
 	"github.com/netsy-dev/netsy/v2/internal/watch"
 	"github.com/spf13/cobra"
 	pb "go.etcd.io/etcd/api/v3/etcdserverpb"
@@ -257,7 +257,7 @@ func NewRootCmd() *cobra.Command {
 		defer cancel()
 
 		// Create object storage client.
-		storageClient, storageCleanup, err := storage.New(c, filteredLogger)
+		storageClient, storageCleanup, err := datastore.OpenBucket(ctx, c.Storage)
 		if err != nil {
 			filteredLogger.Error("Failed to create storage client", "error", err)
 			os.Exit(1)

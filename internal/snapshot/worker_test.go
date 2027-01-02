@@ -11,12 +11,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/podplane/adapters/storage"
+	"github.com/podplane/adapters/storage/memory"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
 	"github.com/netsy-dev/netsy/v2/internal/config"
 	"github.com/netsy-dev/netsy/v2/internal/datastore"
 	"github.com/netsy-dev/netsy/v2/internal/localdb"
 	"github.com/netsy-dev/netsy/v2/internal/proto"
-	"github.com/netsy-dev/netsy/v2/internal/storage"
-	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // openWorkerTestDB creates a real SQLite-backed localdb
@@ -66,24 +68,24 @@ func newWorkerConfig(t *testing.T, batchSize int, batchInterval time.Duration) *
 	return cfg
 }
 
-// slowDeleteStore wraps a MemoryStore and adds a fixed delay to every
+// slowDeleteStore wraps a memory.Bucket and adds a fixed delay to every
 // DeleteBatch call, simulating the object-store latency that made chunk
 // cleanup expensive in the original bug report.
 type slowDeleteStore struct {
-	*storage.MemoryStore
+	memory.Bucket
 	deleteDelay time.Duration
 }
 
 // DeleteBatch simulates a slow round trip to object storage.
-func (s *slowDeleteStore) DeleteBatch(ctx context.Context, keys []string) ([]string, error) {
+func (s *slowDeleteStore) DeleteBatch(ctx context.Context, keys []string) error {
 	time.Sleep(s.deleteDelay)
-	return s.MemoryStore.DeleteBatch(ctx, keys)
+	return s.Bucket.DeleteBatch(ctx, keys)
 }
 
 // TestCreateSnapshotDoesNotBlockOnCleanup checks that deletion runs asynchronously.
 func TestCreateSnapshotDoesNotBlockOnCleanup(t *testing.T) {
 	db := openWorkerTestDB(t)
-	store := &slowDeleteStore{MemoryStore: storage.NewMemoryStore(), deleteDelay: 50 * time.Millisecond}
+	store := &slowDeleteStore{deleteDelay: 50 * time.Millisecond}
 
 	for rev := int64(1); rev <= 20; rev++ {
 		insertWorkerTestRecord(t, db, rev)
@@ -112,7 +114,7 @@ func TestCreateSnapshotDoesNotBlockOnCleanup(t *testing.T) {
 // TestCreateSnapshotEnqueuesCleanupForCorrectRevision checks the cleanup boundary.
 func TestCreateSnapshotEnqueuesCleanupForCorrectRevision(t *testing.T) {
 	db := openWorkerTestDB(t)
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 
 	for rev := int64(1); rev <= 16; rev++ {
 		insertWorkerTestRecord(t, db, rev)
@@ -130,11 +132,11 @@ func TestCreateSnapshotEnqueuesCleanupForCorrectRevision(t *testing.T) {
 	waitFor(t, 2*time.Second, func() bool { return cleaner.LastCleaned() == 15 })
 
 	for rev := int64(1); rev <= 15; rev++ {
-		if _, _, err := store.Get(context.Background(), datastore.ChunkKey(rev)); err == nil {
+		if _, err := store.Head(context.Background(), datastore.ChunkKey(rev)); err == nil {
 			t.Errorf("chunk at revision %d should have been cleaned up, but still exists", rev)
 		}
 	}
-	if _, _, err := store.Get(context.Background(), datastore.ChunkKey(16)); err != nil {
+	if _, err := store.Head(context.Background(), datastore.ChunkKey(16)); err != nil {
 		t.Errorf("chunk at revision 16 should NOT have been cleaned up (not covered by the snapshot), got err=%v", err)
 	}
 }
@@ -142,7 +144,7 @@ func TestCreateSnapshotEnqueuesCleanupForCorrectRevision(t *testing.T) {
 // TestCreateSnapshotSucceedsWithNilCleaner covers deployments without cleanup.
 func TestCreateSnapshotSucceedsWithNilCleaner(t *testing.T) {
 	db := openWorkerTestDB(t)
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	insertWorkerTestRecord(t, db, 1)
 
 	cfg := newWorkerConfig(t, 250, 0)
@@ -150,7 +152,7 @@ func TestCreateSnapshotSucceedsWithNilCleaner(t *testing.T) {
 
 	w.createSnapshot(1) // must not panic
 
-	if _, _, err := store.Get(context.Background(), datastore.SnapshotKey(1)); err != nil {
+	if _, err := store.Head(context.Background(), datastore.SnapshotKey(1)); err != nil {
 		t.Fatalf("expected snapshot to be uploaded even with a nil cleaner, got err=%v", err)
 	}
 }
@@ -158,7 +160,7 @@ func TestCreateSnapshotSucceedsWithNilCleaner(t *testing.T) {
 // TestCreateSnapshotUploadsSnapshotFile checks the object key and content length.
 func TestCreateSnapshotUploadsSnapshotFile(t *testing.T) {
 	db := openWorkerTestDB(t)
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 
 	for rev := int64(1); rev <= 5; rev++ {
 		insertWorkerTestRecord(t, db, rev)
@@ -172,7 +174,7 @@ func TestCreateSnapshotUploadsSnapshotFile(t *testing.T) {
 	w := NewWorker(testLogger(), cfg, db, store, cleaner, nil, nil)
 	w.createSnapshot(5)
 
-	data, _, err := store.Get(context.Background(), datastore.SnapshotKey(5))
+	data, _, err := storage.ReadAll(context.Background(), store, datastore.SnapshotKey(5))
 	if err != nil {
 		t.Fatalf("expected snapshot object at %s, got err=%v", datastore.SnapshotKey(5), err)
 	}
@@ -186,14 +188,14 @@ func TestCreateSnapshotUploadsSnapshotFile(t *testing.T) {
 // earlier.
 func TestCreateSnapshotSkipsUploadWhenWriteCheckFails(t *testing.T) {
 	db := openWorkerTestDB(t)
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	insertWorkerTestRecord(t, db, 1)
 
 	w := NewWorker(testLogger(), newWorkerConfig(t, 250, 0), db, store, nil, nil, nil)
 	w.SetWriteCheck(func() error { return errors.New("lease expired") })
 	w.createSnapshot(1)
 
-	if _, _, err := store.Get(context.Background(), datastore.SnapshotKey(1)); !errors.Is(err, storage.ErrNotFound) {
+	if _, err := store.Head(context.Background(), datastore.SnapshotKey(1)); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("snapshot uploaded despite failed write check: err = %v", err)
 	}
 }

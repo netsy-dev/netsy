@@ -11,7 +11,7 @@ import (
 
 	"github.com/netsy-dev/netsy/v2/internal/datastore"
 	pb "github.com/netsy-dev/netsy/v2/internal/proto"
-	"github.com/netsy-dev/netsy/v2/internal/storage"
+	"github.com/podplane/adapters/storage"
 )
 
 // marshalSyncChunk encodes the records for one synchronous chunk write. The
@@ -41,7 +41,7 @@ func (ps *Server) writeChunk(ctx context.Context, key string, data []byte) (atte
 			ps.storageMetrics.ObserveWrite("chunk", "sync", int64(len(data)), time.Since(start), err)
 		}()
 	}
-	err = ps.storageClient.PutIfMatch(ctx, key, data, "")
+	_, err = storage.PutBytes(ctx, ps.storageClient, key, data, storage.IfNotExist())
 	if err == nil {
 		return true, nil
 	}
@@ -52,7 +52,7 @@ func (ps *Server) writeChunk(ctx context.Context, key string, data []byte) (atte
 	if ps.retryMetrics != nil {
 		ps.retryMetrics.Inc("object_storage_write")
 	}
-	return true, storage.PutIfAbsent(ctx, ps.storageClient, key, data)
+	return true, datastore.PutIfAbsent(ctx, ps.storageClient, key, data)
 }
 
 // writeRecordIfMissing ensures a record's chunk file exists in object storage,
@@ -74,7 +74,7 @@ func (ps *Server) writeChunkIfMissing(ctx context.Context, key string, data []by
 		return err
 	}
 	start := time.Now()
-	err := storage.PutIfAbsent(ctx, ps.storageClient, key, data)
+	err := datastore.PutIfAbsent(ctx, ps.storageClient, key, data)
 	if ps.storageMetrics != nil {
 		ps.storageMetrics.ObserveWrite("chunk", "sync", int64(len(data)), time.Since(start), err)
 	}

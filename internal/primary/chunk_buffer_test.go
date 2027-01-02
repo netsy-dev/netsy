@@ -9,34 +9,38 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/podplane/adapters/storage"
+	"github.com/podplane/adapters/storage/memory"
+	googlepb "google.golang.org/protobuf/proto"
+
 	"github.com/netsy-dev/netsy/v2/internal/datafile"
 	"github.com/netsy-dev/netsy/v2/internal/datastore"
 	"github.com/netsy-dev/netsy/v2/internal/nodestate"
 	"github.com/netsy-dev/netsy/v2/internal/proto"
-	"github.com/netsy-dev/netsy/v2/internal/storage"
-	googlepb "google.golang.org/protobuf/proto"
 )
 
-// failingPutStore forces PutIfMatch to fail while delegating the rest of the
-// object-storage interface to MemoryStore.
+// failingPutStore fails writes and delegates other operations to memory.
 type failingPutStore struct {
-	*storage.MemoryStore
-	err error
+	memory.Bucket
+	err      error
+	deadline time.Time
 }
 
-// PutIfMatch returns the configured write error for chunk-buffer failure tests.
-func (s *failingPutStore) PutIfMatch(_ context.Context, _ string, _ []byte, _ string) error {
-	return s.err
+// Put returns the configured write error for chunk-buffer failure tests.
+func (s *failingPutStore) Put(ctx context.Context, _ string, _ io.Reader, _ int64, _ ...storage.PutOption) (storage.ObjectInfo, error) {
+	s.deadline, _ = ctx.Deadline()
+	return storage.ObjectInfo{}, s.err
 }
 
 // newChunkBufferTestServer constructs a Primary server with only the
 // dependencies needed for chunk-buffer tests.
-func newChunkBufferTestServer(t *testing.T, store storage.ObjectStorage) *Server {
+func newChunkBufferTestServer(t *testing.T, store storage.Bucket) *Server {
 	t.Helper()
 
 	state := nodestate.New(slog.Default())
@@ -54,7 +58,7 @@ func newChunkBufferTestServer(t *testing.T, store storage.ObjectStorage) *Server
 
 // TestFlushAfterDenial keeps committed records buffered until a fresh grant.
 func TestFlushAfterDenial(t *testing.T) {
-	store := &marshalFailStore{MemoryStore: storage.NewMemoryStore()}
+	store := &marshalFailStore{}
 	srv := newChunkBufferTestServer(t, store)
 	b := srv.chunkBuffer
 	if err := b.bufferRecord(t.Context(), testReplicatedRecord(42, nil)); err != nil {
@@ -76,7 +80,7 @@ func TestFlushAfterDenial(t *testing.T) {
 // TestBufferRecordFlushesOnSizeThreshold verifies that reaching the size
 // threshold uploads one chunk containing the buffered records.
 func TestBufferRecordFlushesOnSizeThreshold(t *testing.T) {
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	srv := newChunkBufferTestServer(t, store)
 
 	record1 := testReplicatedRecord(1, nil)
@@ -90,7 +94,7 @@ func TestBufferRecordFlushesOnSizeThreshold(t *testing.T) {
 		t.Fatalf("bufferRecord(record2) error = %v", err)
 	}
 
-	data, _, err := store.Get(context.Background(), datastore.ChunkKey(2))
+	data, _, err := storage.ReadAll(context.Background(), store, datastore.ChunkKey(2))
 	if err != nil {
 		t.Fatalf("Get(flushed chunk) error = %v", err)
 	}
@@ -111,7 +115,7 @@ func TestBufferRecordFlushesOnSizeThreshold(t *testing.T) {
 // TestRunChunkBufferLoopFlushesOnAgeThreshold verifies that the background
 // chunk-buffer loop flushes aged records.
 func TestRunChunkBufferLoopFlushesOnAgeThreshold(t *testing.T) {
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	srv := newChunkBufferTestServer(t, store)
 	srv.chunkBuffer.thresholdBytes = 1 << 20
 	srv.chunkBuffer.thresholdAge = 20 * time.Millisecond
@@ -132,7 +136,7 @@ func TestRunChunkBufferLoopFlushesOnAgeThreshold(t *testing.T) {
 // TestRunChunkBufferLoopFlushesOnDraining verifies that entering Draining
 // triggers an immediate flush of buffered records.
 func TestRunChunkBufferLoopFlushesOnDraining(t *testing.T) {
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	srv := newChunkBufferTestServer(t, store)
 	srv.chunkBuffer.thresholdBytes = 1 << 20
 	srv.chunkBuffer.thresholdAge = time.Hour
@@ -158,8 +162,7 @@ func TestRunChunkBufferLoopFlushesOnDraining(t *testing.T) {
 // buffer moves the Primary into Draining when the flush attempt fails.
 func TestBufferRecordTransitionsToDrainingWhenFullFlushFails(t *testing.T) {
 	store := &failingPutStore{
-		MemoryStore: storage.NewMemoryStore(),
-		err:         errors.New("upload failed"),
+		err: errors.New("upload failed"),
 	}
 	srv := newChunkBufferTestServer(t, store)
 	srv.chunkBuffer.thresholdBytes = 1
@@ -169,6 +172,9 @@ func TestBufferRecordTransitionsToDrainingWhenFullFlushFails(t *testing.T) {
 	if err == nil {
 		t.Fatal("bufferRecord() error = nil, want flush failure")
 	}
+	if store.deadline.IsZero() || time.Until(store.deadline) > objectStorageWriteTimeout {
+		t.Fatalf("size-triggered upload has no bounded deadline: %v", store.deadline)
+	}
 	if srv.state.Primary() != nodestate.PrimaryDraining {
 		t.Fatalf("Primary() = %s, want %s", srv.state.Primary(), nodestate.PrimaryDraining)
 	}
@@ -177,27 +183,27 @@ func TestBufferRecordTransitionsToDrainingWhenFullFlushFails(t *testing.T) {
 	}
 }
 
-// marshalFailStore wraps a MemoryStore and fails uploads with a specific error
+// marshalFailStore wraps a memory.Bucket and fails uploads with a specific error
 // the first N times, then delegates normally.
 type marshalFailStore struct {
-	*storage.MemoryStore
+	memory.Bucket
 	failCount int
 	calls     int
 }
 
-// PutIfMatch fails the first failCount attempts, then writes to memory.
-func (s *marshalFailStore) PutIfMatch(ctx context.Context, key string, data []byte, etag string) error {
+// Put fails the first failCount attempts, then writes to memory.
+func (s *marshalFailStore) Put(ctx context.Context, key string, body io.Reader, size int64, opts ...storage.PutOption) (storage.ObjectInfo, error) {
 	s.calls++
 	if s.calls <= s.failCount {
-		return errors.New("simulated upload failure")
+		return storage.ObjectInfo{}, errors.New("simulated upload failure")
 	}
-	return s.MemoryStore.PutIfMatch(ctx, key, data, etag)
+	return s.Bucket.Put(ctx, key, body, size, opts...)
 }
 
 // TestFlushRecoversAfterUploadError verifies that a failed upload resets the
 // flushing flag so subsequent flushes are not permanently blocked.
 func TestFlushRecoversAfterUploadError(t *testing.T) {
-	store := &marshalFailStore{MemoryStore: storage.NewMemoryStore(), failCount: 1}
+	store := &marshalFailStore{failCount: 1}
 	srv := newChunkBufferTestServer(t, store)
 
 	record := testReplicatedRecord(42, nil)
@@ -224,7 +230,7 @@ func TestFlushRecoversAfterUploadError(t *testing.T) {
 	if err := srv.chunkBuffer.flush(context.Background(), "retry"); err != nil {
 		t.Fatalf("flush() after recovery error = %v", err)
 	}
-	if _, _, err := store.Get(context.Background(), datastore.ChunkKey(42)); err != nil {
+	if _, err := store.Head(context.Background(), datastore.ChunkKey(42)); err != nil {
 		t.Fatalf("recovered flush did not write chunk: %v", err)
 	}
 }
@@ -256,12 +262,12 @@ func decodeChunkRecords(t *testing.T, data []byte) []*proto.Record {
 
 // waitForChunk blocks until the expected chunk appears in object storage or
 // the test times out.
-func waitForChunk(t *testing.T, store storage.ObjectStorage, key string) {
+func waitForChunk(t *testing.T, store storage.Bucket, key string) {
 	t.Helper()
 
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if _, _, err := store.Get(context.Background(), key); err == nil {
+		if _, err := store.Head(context.Background(), key); err == nil {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -275,9 +281,8 @@ func waitForChunk(t *testing.T, store storage.ObjectStorage, key string) {
 // flush is in flight and when a synchronous write lands during that flush.
 func TestChunkBufferDurableCeiling(t *testing.T) {
 	store := &blockingPutStore{
-		MemoryStore: storage.NewMemoryStore(),
-		entered:     make(chan struct{}),
-		release:     make(chan struct{}),
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
 	}
 	srv := newChunkBufferTestServer(t, store)
 	b := srv.chunkBuffer

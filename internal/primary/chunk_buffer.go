@@ -11,12 +11,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/podplane/adapters/storage"
+	googlepb "google.golang.org/protobuf/proto"
+
 	"github.com/netsy-dev/netsy/v2/internal/datastore"
 	"github.com/netsy-dev/netsy/v2/internal/metrics"
 	"github.com/netsy-dev/netsy/v2/internal/nodestate"
 	"github.com/netsy-dev/netsy/v2/internal/proto"
-	"github.com/netsy-dev/netsy/v2/internal/storage"
-	googlepb "google.golang.org/protobuf/proto"
 )
 
 // chunkBufferLoopInterval is the cadence used to evaluate age-triggered and
@@ -35,7 +36,7 @@ type chunkBufferState interface {
 type chunkBuffer struct {
 	logger         *slog.Logger
 	state          chunkBufferState
-	storageClient  storage.ObjectStorage
+	storageClient  storage.Bucket
 	lease          *writeLease
 	leaderID       string
 	mu             sync.Mutex
@@ -60,7 +61,7 @@ type chunkBuffer struct {
 func newChunkBuffer(
 	logger *slog.Logger,
 	state chunkBufferState,
-	storageClient storage.ObjectStorage,
+	storageClient storage.Bucket,
 	leaderID string,
 	thresholdSizeMB int,
 	thresholdAge time.Duration,
@@ -192,7 +193,14 @@ func (b *chunkBuffer) flush(ctx context.Context, trigger string) error {
 		return err
 	}
 	uploadStart := time.Now()
-	err = storage.PutIfAbsent(ctx, b.storageClient, key, data)
+	// When the buffer reaches its size limit, the Primary blocks new writes
+	// until the upload returns. Give each attempt its own timeout.
+	uploadCtx, cancel := context.WithTimeout(ctx, objectStorageWriteTimeout)
+	err = datastore.PutIfAbsent(uploadCtx, b.storageClient, key, data)
+	cancel()
+	if err == nil {
+		err = b.lease.check()
+	}
 	if b.storageMetrics != nil {
 		b.storageMetrics.ObserveWrite("chunk", "async", int64(len(data)), time.Since(uploadStart), err)
 	}

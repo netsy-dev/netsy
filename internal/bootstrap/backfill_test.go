@@ -20,8 +20,9 @@ import (
 	"github.com/netsy-dev/netsy/v2/internal/nodestate"
 	"github.com/netsy-dev/netsy/v2/internal/proto"
 	"github.com/netsy-dev/netsy/v2/internal/replication"
-	"github.com/netsy-dev/netsy/v2/internal/storage"
 	"github.com/netsy-dev/netsy/v2/internal/watch"
+	"github.com/podplane/adapters/storage"
+	"github.com/podplane/adapters/storage/memory"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -42,12 +43,12 @@ func (f *primaryLossFollower) RequireInitialSync() {
 // TestBackfillLosesPrimaryBeforeInitial verifies bootstrap restores the durable prefix instead.
 func TestBackfillLosesPrimaryBeforeInitial(t *testing.T) {
 	db := openTestDB(t)
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	key, data, err := datastore.MarshalChunk(testRecord(1), "remote")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Put(t.Context(), key, data); err != nil {
+	if _, err := storage.PutBytes(t.Context(), store, key, data); err != nil {
 		t.Fatal(err)
 	}
 	// A local row above the durable prefix must not move the resume point.
@@ -82,7 +83,7 @@ func TestBackfillLosesPrimaryBeforeInitial(t *testing.T) {
 // exists, producing a contiguous revision sequence.
 func TestBackfillChunksOnly(t *testing.T) {
 	db := openTestDB(t)
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	cfg := &config.Config{
 		NodeConfig: config.NodeConfig{
 			NodeID:  "node-a",
@@ -97,7 +98,7 @@ func TestBackfillChunksOnly(t *testing.T) {
 		if err != nil {
 			t.Fatalf("MarshalChunk(%d) error = %v", i, err)
 		}
-		if err := store.Put(context.Background(), key, data); err != nil {
+		if _, err := storage.PutBytes(context.Background(), store, key, data); err != nil {
 			t.Fatalf("store.Put(%s) error = %v", key, err)
 		}
 	}
@@ -124,7 +125,7 @@ func TestBackfillChunksOnly(t *testing.T) {
 // revision sequence with no gaps or duplicates.
 func TestBackfillFromSnapshotAndChunks(t *testing.T) {
 	db := openTestDB(t)
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	cfg := &config.Config{
 		NodeConfig: config.NodeConfig{
 			NodeID:  "node-a",
@@ -138,7 +139,7 @@ func TestBackfillFromSnapshotAndChunks(t *testing.T) {
 		snapshotRecords[i-1] = testRecord(i)
 	}
 	snapshotKey, snapshotData := marshalTestSnapshot(t, cfg.NodeID, snapshotRecords)
-	if err := store.Put(context.Background(), snapshotKey, snapshotData); err != nil {
+	if _, err := storage.PutBytes(context.Background(), store, snapshotKey, snapshotData); err != nil {
 		t.Fatalf("store.Put(snapshot) error = %v", err)
 	}
 
@@ -156,7 +157,7 @@ func TestBackfillFromSnapshotAndChunks(t *testing.T) {
 		if err != nil {
 			t.Fatalf("MarshalChunk(%d) error = %v", i, err)
 		}
-		if err := store.Put(context.Background(), key, data); err != nil {
+		if _, err := storage.PutBytes(context.Background(), store, key, data); err != nil {
 			t.Fatalf("store.Put(%s) error = %v", key, err)
 		}
 	}

@@ -8,11 +8,14 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"log/slog"
 	"path/filepath"
 	"testing"
 	"time"
 
-	"log/slog"
+	"github.com/podplane/adapters/storage"
+	"github.com/podplane/adapters/storage/memory"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/netsy-dev/netsy/v2/internal/config"
 	"github.com/netsy-dev/netsy/v2/internal/datafile"
@@ -20,15 +23,13 @@ import (
 	"github.com/netsy-dev/netsy/v2/internal/localdb"
 	"github.com/netsy-dev/netsy/v2/internal/nodestate"
 	"github.com/netsy-dev/netsy/v2/internal/proto"
-	"github.com/netsy-dev/netsy/v2/internal/storage"
-	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // TestRunPreflightPassImportsDurableChunks verifies that Primary preflight
 // replays chunk files that are already durable in object storage.
 func TestRunPreflightPassImportsDurableChunks(t *testing.T) {
 	db := openPrimaryTestDB(t)
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	state := nodestate.New(slog.Default())
 	cfg := &config.Config{
 		NodeConfig: config.NodeConfig{
@@ -49,7 +50,7 @@ func TestRunPreflightPassImportsDurableChunks(t *testing.T) {
 	stale.Value = []byte("rollback")
 	insertPrimaryReplicatedRecord(t, db, stale)
 	key2, data2 := encodePrimaryTestChunk(t, cfg.NodeID, record2)
-	if err := store.Put(context.Background(), key2, data2); err != nil {
+	if _, err := storage.PutBytes(context.Background(), store, key2, data2); err != nil {
 		t.Fatalf("store.Put(%s) error = %v", key2, err)
 	}
 
@@ -80,7 +81,7 @@ func TestRunPreflightPassImportsDurableChunks(t *testing.T) {
 // and relays records plus the starting commit to connected Replicas.
 func TestRunPreflightPassUploadsUndurableRecords(t *testing.T) {
 	db := openPrimaryTestDB(t)
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	state := nodestate.New(slog.Default())
 	cfg := &config.Config{
 		NodeConfig: config.NodeConfig{
@@ -105,8 +106,8 @@ func TestRunPreflightPassUploadsUndurableRecords(t *testing.T) {
 	}
 
 	for revision := int64(1); revision <= 3; revision++ {
-		if _, _, err := store.Get(context.Background(), datastore.ChunkKey(revision)); err != nil {
-			t.Fatalf("store.Get(chunk %d) error = %v", revision, err)
+		if _, err := store.Head(context.Background(), datastore.ChunkKey(revision)); err != nil {
+			t.Fatalf("store.Head(chunk %d) error = %v", revision, err)
 		}
 	}
 
@@ -138,7 +139,7 @@ func TestRunPreflightPassUploadsUndurableRecords(t *testing.T) {
 // object storage during preflight.
 func TestPrimaryCrashRecoveryViaPreflight(t *testing.T) {
 	db := openPrimaryTestDB(t)
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	state := nodestate.New(slog.Default())
 	cfg := &config.Config{
 		NodeConfig: config.NodeConfig{
@@ -153,7 +154,7 @@ func TestPrimaryCrashRecoveryViaPreflight(t *testing.T) {
 	insertPrimaryReplicatedRecord(t, db, testReplicatedRecord(3, nil))
 
 	key1, data1 := encodePrimaryTestChunk(t, "node-a", testReplicatedRecord(1, nil))
-	if err := store.Put(context.Background(), key1, data1); err != nil {
+	if _, err := storage.PutBytes(context.Background(), store, key1, data1); err != nil {
 		t.Fatalf("store.Put(%s) error = %v", key1, err)
 	}
 
@@ -171,8 +172,8 @@ func TestPrimaryCrashRecoveryViaPreflight(t *testing.T) {
 
 	// All 3 records should now be in object storage.
 	for revision := int64(1); revision <= 3; revision++ {
-		if _, _, err := store.Get(context.Background(), datastore.ChunkKey(revision)); err != nil {
-			t.Fatalf("store.Get(chunk %d) error = %v", revision, err)
+		if _, err := store.Head(context.Background(), datastore.ChunkKey(revision)); err != nil {
+			t.Fatalf("store.Head(chunk %d) error = %v", revision, err)
 		}
 	}
 
@@ -195,7 +196,7 @@ func TestPrimaryCrashRecoveryViaPreflight(t *testing.T) {
 // uploads it to object storage, and advances committed revision to 1.
 func TestRunPreflightPassInsertsInitialRecordOnEmptyCluster(t *testing.T) {
 	db := openPrimaryTestDB(t)
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	state := nodestate.New(slog.Default())
 	cfg := &config.Config{
 		NodeConfig: config.NodeConfig{
@@ -227,8 +228,8 @@ func TestRunPreflightPassInsertsInitialRecordOnEmptyCluster(t *testing.T) {
 		t.Fatalf("nextRevisionID = %d, want 2", got)
 	}
 
-	if _, _, err := store.Get(context.Background(), datastore.ChunkKey(1)); err != nil {
-		t.Fatalf("store.Get(chunk 1) error = %v", err)
+	if _, err := store.Head(context.Background(), datastore.ChunkKey(1)); err != nil {
+		t.Fatalf("store.Head(chunk 1) error = %v", err)
 	}
 
 	if err := db.VerifyIntegrity(); err != nil {
@@ -241,7 +242,7 @@ func TestRunPreflightPassInsertsInitialRecordOnEmptyCluster(t *testing.T) {
 // the initial record. It arrives through the normal chunk import path.
 func TestRunPreflightPassSkipsInitialRecordWhenChunksExist(t *testing.T) {
 	db := openPrimaryTestDB(t)
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	state := nodestate.New(slog.Default())
 	cfg := &config.Config{
 		NodeConfig: config.NodeConfig{
@@ -263,7 +264,7 @@ func TestRunPreflightPassSkipsInitialRecordWhenChunksExist(t *testing.T) {
 		Value:          []byte{},
 	}
 	initialKey, initialData := encodePrimaryTestChunk(t, "node-a", initial)
-	if err := store.Put(context.Background(), initialKey, initialData); err != nil {
+	if _, err := storage.PutBytes(context.Background(), store, initialKey, initialData); err != nil {
 		t.Fatalf("store.Put(%s) error = %v", initialKey, err)
 	}
 
@@ -314,7 +315,7 @@ func newPrimaryPreflightTestServer(
 	t *testing.T,
 	cfg *config.Config,
 	db localdb.Database,
-	store storage.ObjectStorage,
+	store storage.Bucket,
 	state *nodestate.State,
 ) *Server {
 	t.Helper()

@@ -23,8 +23,8 @@ import (
 	"github.com/netsy-dev/netsy/v2/internal/peerclient"
 	"github.com/netsy-dev/netsy/v2/internal/proto"
 	"github.com/netsy-dev/netsy/v2/internal/replication"
-	"github.com/netsy-dev/netsy/v2/internal/storage"
 	"github.com/netsy-dev/netsy/v2/internal/watch"
+	"github.com/podplane/adapters/storage"
 )
 
 // Result captures bootstrap metadata that later startup stages can reuse
@@ -51,7 +51,7 @@ func Run(
 	cfg *config.Config,
 	state *nodestate.State,
 	db localdb.Database,
-	store storage.ObjectStorage,
+	store storage.Bucket,
 	peers *peerclient.Manager,
 	election *elector.Runner,
 	follower Follower,
@@ -214,7 +214,7 @@ func seedCompactionFromLocalDB(state *nodestate.State, db localdb.Database) erro
 }
 
 // backfill restores durable records before following the Primary for newer writes.
-func backfill(ctx context.Context, logger *slog.Logger, nodeID string, state *nodestate.State, follower Follower, watches *watch.Manager, db localdb.Database, store storage.ObjectStorage, snapshot *datastore.LatestSnapshotInfo, m *metrics.ObjectStorageMetrics) error {
+func backfill(ctx context.Context, logger *slog.Logger, nodeID string, state *nodestate.State, follower Follower, watches *watch.Manager, db localdb.Database, store storage.Bucket, snapshot *datastore.LatestSnapshotInfo, m *metrics.ObjectStorageMetrics) error {
 	confirmed, err := restoreDurable(ctx, logger, db, store, snapshot, m)
 	if err != nil {
 		return fmt.Errorf("restore durable records: %w", err)

@@ -14,13 +14,14 @@ import (
 
 	"log/slog"
 
+	"github.com/podplane/adapters/storage"
+
 	"github.com/netsy-dev/netsy/v2/internal/config"
 	"github.com/netsy-dev/netsy/v2/internal/datafile"
 	"github.com/netsy-dev/netsy/v2/internal/datastore"
 	"github.com/netsy-dev/netsy/v2/internal/localdb"
 	"github.com/netsy-dev/netsy/v2/internal/metrics"
 	"github.com/netsy-dev/netsy/v2/internal/proto"
-	"github.com/netsy-dev/netsy/v2/internal/storage"
 )
 
 // SnapshotRequest represents a request to potentially create a snapshot
@@ -35,7 +36,7 @@ type Worker struct {
 	logger        *slog.Logger
 	config        *config.Config
 	db            localdb.Database
-	storageClient storage.ObjectStorage
+	storageClient storage.Bucket
 	cleaner       *Cleaner
 
 	// checkWrite, when set, is called before each upload and stops it on
@@ -63,7 +64,7 @@ type Worker struct {
 }
 
 // NewWorker creates a new snapshot worker
-func NewWorker(logger *slog.Logger, config *config.Config, db localdb.Database, storageClient storage.ObjectStorage, cleaner *Cleaner, snapshotMetrics *Metrics, storageMetrics *metrics.ObjectStorageMetrics) *Worker {
+func NewWorker(logger *slog.Logger, config *config.Config, db localdb.Database, storageClient storage.Bucket, cleaner *Cleaner, snapshotMetrics *Metrics, storageMetrics *metrics.ObjectStorageMetrics) *Worker {
 	ctx, cancel := context.WithCancel(context.Background())
 
 	return &Worker{

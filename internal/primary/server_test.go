@@ -12,7 +12,7 @@ import (
 
 	"github.com/netsy-dev/netsy/v2/internal/nodestate"
 	"github.com/netsy-dev/netsy/v2/internal/proto"
-	"github.com/netsy-dev/netsy/v2/internal/storage"
+	"github.com/podplane/adapters/storage/memory"
 )
 
 // newTestServer builds a Primary with a granted lease and no background services.
@@ -134,7 +134,7 @@ func TestDegradationSkipsAlreadyDegraded(t *testing.T) {
 
 // TestGracefulDrainActivePrimary checks that draining flushes the last record.
 func TestGracefulDrainActivePrimary(t *testing.T) {
-	srv := newChunkBufferTestServer(t, storage.NewMemoryStore())
+	srv := newChunkBufferTestServer(t, &memory.Bucket{})
 
 	// Buffer a record so the flush has work to do.
 	record := &proto.Record{Revision: 1, Key: []byte("key"), Value: []byte("val")}
@@ -161,7 +161,7 @@ func TestGracefulDrainActivePrimary(t *testing.T) {
 // the deregistration path. This ensures no data is lost during graceful
 // shutdown of a Primary node.
 func TestGracefulShutdownFlushesBeforeDeregister(t *testing.T) {
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	srv := newChunkBufferTestServer(t, store)
 
 	// Buffer multiple records.
@@ -189,7 +189,7 @@ func TestGracefulShutdownFlushesBeforeDeregister(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store.List() error = %v", err)
 	}
-	if len(objects) == 0 {
+	if len(objects.Objects) == 0 {
 		t.Fatal("expected chunk file(s) in object storage after flush")
 	}
 
@@ -210,7 +210,7 @@ func TestGracefulDrainNoOpForReplica(t *testing.T) {
 
 // TestGracefulDrainFromStarting covers shutdown during preflight.
 func TestGracefulDrainFromStarting(t *testing.T) {
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	state := nodestate.New(slog.Default())
 	if err := state.SetPrimary(nodestate.PrimaryStarting); err != nil {
 		t.Fatal(err)

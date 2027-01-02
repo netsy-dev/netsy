@@ -17,17 +17,18 @@ import (
 	"github.com/netsy-dev/netsy/v2/internal/discovery"
 	"github.com/netsy-dev/netsy/v2/internal/nodestate"
 	"github.com/netsy-dev/netsy/v2/internal/proto"
-	"github.com/netsy-dev/netsy/v2/internal/storage"
+	"github.com/podplane/adapters/storage"
+	"github.com/podplane/adapters/storage/memory"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 func TestBootstrapFirstElectorPromotesBootstrapSnapshotBeforeMembersFile(t *testing.T) {
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	snapshotData := marshalElectorTestSnapshot(t, []*proto.Record{
 		electorTestRecord(1),
 		electorTestRecord(2),
 	})
-	if err := store.Put(context.Background(), datastore.BootstrapSnapshotKey, snapshotData); err != nil {
+	if _, err := storage.PutBytes(context.Background(), store, datastore.BootstrapSnapshotKey, snapshotData); err != nil {
 		t.Fatalf("Put(%s) error = %v", datastore.BootstrapSnapshotKey, err)
 	}
 
@@ -39,7 +40,7 @@ func TestBootstrapFirstElectorPromotesBootstrapSnapshotBeforeMembersFile(t *test
 	if _, err := discovery.ReadMembersFile(context.Background(), store); err != nil {
 		t.Fatalf("ReadMembersFile() error = %v", err)
 	}
-	promoted, _, err := store.Get(context.Background(), datastore.SnapshotKey(2))
+	promoted, _, err := storage.ReadAll(context.Background(), store, datastore.SnapshotKey(2))
 	if err != nil {
 		t.Fatalf("Get(promoted snapshot) error = %v", err)
 	}
@@ -49,12 +50,12 @@ func TestBootstrapFirstElectorPromotesBootstrapSnapshotBeforeMembersFile(t *test
 }
 
 func TestBootstrapFirstElectorDoesNotWriteMembersFileWhenBootstrapSnapshotInvalid(t *testing.T) {
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	_, chunkData, err := datastore.MarshalChunk(electorTestRecord(1), "node-a")
 	if err != nil {
 		t.Fatalf("MarshalChunk() error = %v", err)
 	}
-	if err := store.Put(context.Background(), datastore.BootstrapSnapshotKey, chunkData); err != nil {
+	if _, err := storage.PutBytes(context.Background(), store, datastore.BootstrapSnapshotKey, chunkData); err != nil {
 		t.Fatalf("Put(%s) error = %v", datastore.BootstrapSnapshotKey, err)
 	}
 
@@ -67,7 +68,7 @@ func TestBootstrapFirstElectorDoesNotWriteMembersFileWhenBootstrapSnapshotInvali
 	}
 }
 
-func newBootstrapTestServer(store storage.ObjectStorage) *Server {
+func newBootstrapTestServer(store storage.Bucket) *Server {
 	state := nodestate.New(slog.Default())
 	return NewServer(
 		slog.Default(),

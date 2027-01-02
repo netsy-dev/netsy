@@ -12,9 +12,10 @@ import (
 	"io"
 	"os"
 
+	"github.com/podplane/adapters/storage"
+
 	"github.com/netsy-dev/netsy/v2/internal/datafile"
 	pb "github.com/netsy-dev/netsy/v2/internal/proto"
-	"github.com/netsy-dev/netsy/v2/internal/storage"
 )
 
 // BootstrapSnapshotKey is the fixed object storage key for an operator-provided
@@ -30,7 +31,7 @@ const bootstrapInitialRecordKey = "_netsy"
 // bootstrap snapshot is absent, it returns Found=false. If promotion was already
 // completed by a previous attempt, the write is idempotent when the existing
 // snapshot has identical contents.
-func PromoteBootstrapSnapshot(ctx context.Context, store storage.ObjectStorage, tempDir string) (*LatestSnapshotInfo, error) {
+func PromoteBootstrapSnapshot(ctx context.Context, store storage.Bucket, tempDir string) (*LatestSnapshotInfo, error) {
 	bootstrapFile, size, err := downloadToTempFile(ctx, store, BootstrapSnapshotKey, tempDir)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
@@ -50,11 +51,10 @@ func PromoteBootstrapSnapshot(ctx context.Context, store storage.ObjectStorage, 
 	}
 	targetKey := SnapshotKey(lastRevision)
 
-	chunks, err := store.List(ctx, "chunks/")
-	if err != nil {
-		return nil, fmt.Errorf("list chunks before bootstrap snapshot promotion: %w", err)
-	}
-	if len(chunks) > 0 {
+	for _, err := range storage.Objects(ctx, store, "chunks/", storage.Limit(1)) {
+		if err != nil {
+			return nil, fmt.Errorf("list chunks before bootstrap snapshot promotion: %w", err)
+		}
 		return nil, fmt.Errorf("bootstrap snapshot %s cannot be promoted when chunks already exist", BootstrapSnapshotKey)
 	}
 
@@ -68,7 +68,7 @@ func PromoteBootstrapSnapshot(ctx context.Context, store storage.ObjectStorage, 
 		}
 	}
 
-	if err := storage.PutStreamIfAbsent(ctx, store, targetKey, bootstrapFile, size); err != nil {
+	if err := putStreamIfAbsent(ctx, store, targetKey, bootstrapFile, size); err != nil {
 		return nil, fmt.Errorf("promote bootstrap snapshot to %s: %w", targetKey, err)
 	}
 

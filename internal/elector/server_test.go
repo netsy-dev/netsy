@@ -10,13 +10,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podplane/s3lect"
+	"github.com/podplane/s3lect/v3"
 
 	"github.com/netsy-dev/netsy/v2/internal/discovery"
 	"github.com/netsy-dev/netsy/v2/internal/nodestate"
 	"github.com/netsy-dev/netsy/v2/internal/peerclient"
 	"github.com/netsy-dev/netsy/v2/internal/proto"
-	"github.com/netsy-dev/netsy/v2/internal/storage"
+	"github.com/podplane/adapters/storage/memory"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -29,7 +29,7 @@ func TestSendHeartbeatUpdatesNodeState(t *testing.T) {
 	srv := NewServer(
 		slog.Default(),
 		"test-cluster",
-		storage.NewMemoryStore(),
+		&memory.Bucket{},
 		state,
 		time.Second,
 		0,
@@ -77,7 +77,7 @@ func TestSendHeartbeatRejectsNonLeader(t *testing.T) {
 	srv := NewServer(
 		slog.Default(),
 		"test-cluster",
-		storage.NewMemoryStore(),
+		&memory.Bucket{},
 		state,
 		time.Second,
 		0,
@@ -98,9 +98,9 @@ func TestSendHeartbeatRejectsNonLeader(t *testing.T) {
 func TestSendHeartbeatRejectsExpiredLease(t *testing.T) {
 	state := nodestate.New(slog.Default())
 	_ = state.SetElector(nodestate.ElectorLeader)
-	srv := NewServer(slog.Default(), "test-cluster", storage.NewMemoryStore(), state,
+	srv := NewServer(slog.Default(), "test-cluster", &memory.Bucket{}, state,
 		time.Second, 0, 2, "", 0, nil, 0, 0, nil, nil, nil)
-	srv.leadership = func() *s3lect.LeadershipStatus { return &s3lect.LeadershipStatus{} }
+	srv.leadership = func() s3lect.LeadershipStatus { return s3lect.LeadershipStatus{} }
 
 	_, err := srv.SendHeartbeat(context.Background(), &proto.NodeState{NodeId: "node-a"})
 	if status.Code(err) != codes.FailedPrecondition {
@@ -116,7 +116,7 @@ func TestSendHeartbeatRejectsUnknownNode(t *testing.T) {
 	srv := NewServer(
 		slog.Default(),
 		"test-cluster",
-		storage.NewMemoryStore(),
+		&memory.Bucket{},
 		state,
 		time.Second,
 		0,
@@ -136,7 +136,7 @@ func TestSendHeartbeatRejectsUnknownNode(t *testing.T) {
 // node_id after a simulated crash (without deregistration) reuses the
 // previously allocated member_id.
 func TestStaleRegistrationReuseMemberID(t *testing.T) {
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	state := nodestate.New(slog.Default())
 	_ = state.SetElector(nodestate.ElectorLeader)
 
@@ -202,7 +202,7 @@ func TestStaleRegistrationReuseMemberID(t *testing.T) {
 // elected before its Replicas registered keeps NodeCount 1 and never uses
 // the quorum write path.
 func TestRegistrationUpdatesPrimaryNodeCount(t *testing.T) {
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	state := nodestate.New(slog.Default())
 	_ = state.SetElector(nodestate.ElectorLeader)
 	mgr := peerclient.NewManager(slog.Default(), "node-a", nil, state)

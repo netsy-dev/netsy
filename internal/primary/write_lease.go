@@ -15,7 +15,7 @@ import (
 
 	"github.com/netsy-dev/netsy/v2/internal/discovery"
 	"github.com/netsy-dev/netsy/v2/internal/nodestate"
-	"github.com/netsy-dev/netsy/v2/internal/storage"
+	"github.com/podplane/adapters/storage"
 )
 
 var errWriteLeaseExpired = errors.New("primary write lease expired")
@@ -123,7 +123,7 @@ func (s *Server) runLease(ctx context.Context, cs nodestate.ClusterState) error 
 		l.LastUpdated = time.Now()
 		err := l.Store(putCtx, s.storageClient)
 		cancel()
-		if errors.Is(err, storage.ErrPrecondition) || !time.Now().Before(deadline) {
+		if errors.Is(err, storage.ErrPreconditionFailed) || !time.Now().Before(deadline) {
 			return errWriteLeaseExpired
 		}
 		if err != nil {

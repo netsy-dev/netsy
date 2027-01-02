@@ -24,8 +24,8 @@ import (
 	"github.com/netsy-dev/netsy/v2/internal/peerclient"
 	"github.com/netsy-dev/netsy/v2/internal/proto"
 	"github.com/netsy-dev/netsy/v2/internal/snapshot"
-	"github.com/netsy-dev/netsy/v2/internal/storage"
 	"github.com/netsy-dev/netsy/v2/internal/watch"
+	"github.com/podplane/adapters/storage"
 )
 
 // Server implements the Primary domain layer and the proto.PrimaryServer
@@ -37,7 +37,7 @@ type Server struct {
 	logger         *slog.Logger
 	config         *config.Config
 	db             localdb.Database
-	storageClient  storage.ObjectStorage
+	storageClient  storage.Bucket
 	writeLease     *writeLease
 	snapshotWorker *snapshot.Worker
 	cleaner        *snapshot.Cleaner
@@ -94,7 +94,7 @@ func NewServer(
 	conf *config.Config,
 	db localdb.Database,
 	snapshotWorker *snapshot.Worker,
-	storageClient storage.ObjectStorage,
+	storageClient storage.Bucket,
 	state *nodestate.State,
 	peerClients *peerclient.Manager,
 	watchManager *watch.Manager,

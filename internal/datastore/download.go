@@ -14,16 +14,17 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/podplane/adapters/storage"
+
 	"github.com/netsy-dev/netsy/v2/internal/datafile"
 	"github.com/netsy-dev/netsy/v2/internal/metrics"
 	pb "github.com/netsy-dev/netsy/v2/internal/proto"
-	"github.com/netsy-dev/netsy/v2/internal/storage"
 )
 
 // downloadToTempFile streams a file into a temporary file and returns a file
 // handle positioned at the start of the file.
-func downloadToTempFile(ctx context.Context, store storage.ObjectStorage, key string, tempDir string) (*os.File, int64, error) {
-	reader, err := store.GetStream(ctx, key)
+func downloadToTempFile(ctx context.Context, store storage.Bucket, key string, tempDir string) (*os.File, int64, error) {
+	reader, _, err := store.Get(ctx, key)
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to download file: %w", err)
 	}
@@ -65,7 +66,7 @@ func downloadToTempFile(ctx context.Context, store storage.ObjectStorage, key st
 
 // ReplayDurable visits the snapshot, then subsequent chunks. It skips chunk
 // records at or below the snapshot revision.
-func ReplayDurable(ctx context.Context, logger *slog.Logger, store storage.ObjectStorage, snapshot *LatestSnapshotInfo, m *metrics.ObjectStorageMetrics, replay func(*pb.Record) error) error {
+func ReplayDurable(ctx context.Context, logger *slog.Logger, store storage.Bucket, snapshot *LatestSnapshotInfo, m *metrics.ObjectStorageMetrics, replay func(*pb.Record) error) error {
 	var floor int64
 	if snapshot != nil && snapshot.Found {
 		if err := DownloadAndReplayFile(ctx, logger, store, snapshot.Key, pb.FileKind_KIND_SNAPSHOT, m, replay); err != nil {
@@ -95,14 +96,14 @@ func ReplayDurable(ctx context.Context, logger *slog.Logger, store storage.Objec
 func DownloadAndReplayFile(
 	ctx context.Context,
 	logger *slog.Logger,
-	store storage.ObjectStorage,
+	store storage.Bucket,
 	key string,
 	expectedKind pb.FileKind,
 	storageMetrics *metrics.ObjectStorageMetrics,
 	replay func(record *pb.Record) error,
 ) error {
 	readStart := time.Now()
-	reader, err := store.GetStream(ctx, key)
+	reader, _, err := store.Get(ctx, key)
 	if storageMetrics != nil {
 		storageMetrics.ObserveRead(time.Since(readStart), err)
 	}

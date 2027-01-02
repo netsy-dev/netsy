@@ -14,9 +14,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/podplane/adapters/storage"
+	"github.com/podplane/adapters/storage/memory"
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/netsy-dev/netsy/v2/internal/config"
 	"github.com/netsy-dev/netsy/v2/internal/datastore"
-	"github.com/netsy-dev/netsy/v2/internal/storage"
 )
 
 func testLogger() *slog.Logger {
@@ -30,10 +33,11 @@ func testConfig(batchSize int, batchInterval time.Duration) *config.Config {
 	return cfg
 }
 
-func seedChunks(t *testing.T, store storage.ObjectStorage, from, to int64) {
+// seedChunks writes a placeholder Chunk for each Revision in the inclusive range.
+func seedChunks(t *testing.T, store storage.Bucket, from, to int64) {
 	t.Helper()
 	for rev := from; rev <= to; rev++ {
-		if err := store.Put(context.Background(), datastore.ChunkKey(rev), []byte("x")); err != nil {
+		if _, err := storage.PutBytes(context.Background(), store, datastore.ChunkKey(rev), []byte("x")); err != nil {
 			t.Fatalf("seed chunk %d: %v", rev, err)
 		}
 	}
@@ -51,11 +55,11 @@ func waitFor(t *testing.T, timeout time.Duration, cond func() bool) {
 	t.Fatalf("condition not met within %s", timeout)
 }
 
-// blockingStore wraps a MemoryStore and blocks the first call to List
+// blockingStore wraps a memory.Bucket and blocks the first call to List
 // until the test closes release, letting a test deterministically enqueue
 // more work while a cleanup run is in progress.
 type blockingStore struct {
-	*storage.MemoryStore
+	memory.Bucket
 	release chan struct{}
 	started chan struct{}
 	calls   atomic.Int32
@@ -63,39 +67,40 @@ type blockingStore struct {
 
 func newBlockingStore() *blockingStore {
 	return &blockingStore{
-		MemoryStore: storage.NewMemoryStore(),
-		release:     make(chan struct{}),
-		started:     make(chan struct{}),
+		release: make(chan struct{}),
+		started: make(chan struct{}),
 	}
 }
 
-func (b *blockingStore) List(ctx context.Context, prefix string) ([]storage.ObjectInfo, error) {
+// List pauses the first listing until the test releases it.
+func (b *blockingStore) List(ctx context.Context, prefix string, opts ...storage.ListOption) (storage.ListPage, error) {
 	if b.calls.Add(1) == 1 {
 		close(b.started)
 		<-b.release
 	}
-	return b.MemoryStore.List(ctx, prefix)
+	return b.Bucket.List(ctx, prefix, opts...)
 }
 
-// recordingStore wraps a MemoryStore and records the key-set and timestamp
+// recordingStore wraps a memory.Bucket and records the key-set and timestamp
 // of every DeleteBatch call, so a test can assert on batch size and pacing.
 type recordingStore struct {
-	*storage.MemoryStore
+	memory.Bucket
 	mu      sync.Mutex
 	batches [][]string
 	times   []time.Time
 }
 
 func newRecordingStore() *recordingStore {
-	return &recordingStore{MemoryStore: storage.NewMemoryStore()}
+	return &recordingStore{}
 }
 
-func (r *recordingStore) DeleteBatch(ctx context.Context, keys []string) ([]string, error) {
+// DeleteBatch records the keys and start time of each batch before deleting it.
+func (r *recordingStore) DeleteBatch(ctx context.Context, keys []string) error {
 	r.mu.Lock()
 	r.batches = append(r.batches, append([]string(nil), keys...))
 	r.times = append(r.times, time.Now())
 	r.mu.Unlock()
-	return r.MemoryStore.DeleteBatch(ctx, keys)
+	return r.Bucket.DeleteBatch(ctx, keys)
 }
 
 func (r *recordingStore) snapshot() (batches [][]string, times []time.Time) {
@@ -104,16 +109,16 @@ func (r *recordingStore) snapshot() (batches [][]string, times []time.Time) {
 	return append([][]string(nil), r.batches...), append([]time.Time(nil), r.times...)
 }
 
-// flakyStore wraps a MemoryStore and lets a test make DeleteBatch fail for
+// flakyStore wraps a memory.Bucket and lets a test make DeleteBatch fail for
 // specific keys exactly once, to exercise Cleaner's retry-on-failure path.
 type flakyStore struct {
-	*storage.MemoryStore
+	memory.Bucket
 	mu       sync.Mutex
 	failOnce map[string]bool
 }
 
 func newFlakyStore() *flakyStore {
-	return &flakyStore{MemoryStore: storage.NewMemoryStore(), failOnce: make(map[string]bool)}
+	return &flakyStore{failOnce: make(map[string]bool)}
 }
 
 func (f *flakyStore) failKeyOnce(key string) {
@@ -122,12 +127,14 @@ func (f *flakyStore) failKeyOnce(key string) {
 	f.failOnce[key] = true
 }
 
-func (f *flakyStore) DeleteBatch(ctx context.Context, keys []string) ([]string, error) {
+// DeleteBatch fails once for each selected key and deletes the rest.
+func (f *flakyStore) DeleteBatch(ctx context.Context, keys []string) error {
 	f.mu.Lock()
-	var toFail, toDelete []string
+	failures := make(map[string]error)
+	var toDelete []string
 	for _, key := range keys {
 		if f.failOnce[key] {
-			toFail = append(toFail, key)
+			failures[key] = errors.New("temporary failure")
 			delete(f.failOnce, key)
 		} else {
 			toDelete = append(toDelete, key)
@@ -135,15 +142,64 @@ func (f *flakyStore) DeleteBatch(ctx context.Context, keys []string) ([]string, 
 	}
 	f.mu.Unlock()
 
-	if _, err := f.MemoryStore.DeleteBatch(ctx, toDelete); err != nil {
-		return nil, err
+	if err := f.Bucket.DeleteBatch(ctx, toDelete); err != nil {
+		return err
 	}
-	return toFail, nil
+	if len(failures) > 0 {
+		return &storage.BatchDeleteError{Errs: failures}
+	}
+	return nil
+}
+
+// TestCleanerAutoStrategyThroughPrefix checks that a prefix preserves the bucket's cleanup strategy.
+func TestCleanerAutoStrategyThroughPrefix(t *testing.T) {
+	cfg := testConfig(250, 0)
+	cfg.Snapshot.CleanupStrategy = "auto"
+	for _, tc := range []struct {
+		bucket storage.Bucket
+		want   string
+	}{
+		{&memory.Bucket{}, "direct"},
+		{struct{ storage.Bucket }{&memory.Bucket{}}, "list"},
+	} {
+		c := NewCleaner(testLogger(), cfg, storage.WithPrefix(tc.bucket, "cluster/"), nil)
+		t.Cleanup(c.Stop)
+		if got := c.resolveStrategy(); got != tc.want {
+			t.Errorf("auto strategy = %s, want %s", got, tc.want)
+		}
+	}
+}
+
+// TestCleanerCountsPartialBatchThroughPrefix checks deletion counts when only some prefixed keys fail.
+func TestCleanerCountsPartialBatchThroughPrefix(t *testing.T) {
+	base := newFlakyStore()
+	store := storage.WithPrefix(base, "cluster/")
+	seedChunks(t, store, 1, 2)
+	base.failKeyOnce("cluster/" + datastore.ChunkKey(1))
+	m := NewMetrics()
+	c := NewCleaner(testLogger(), testConfig(250, 0), store, m)
+	t.Cleanup(c.Stop)
+	c.performCleanup(2)
+	if got := c.LastCleaned(); got != 0 {
+		t.Fatalf("partial batch advanced cleanup to %d", got)
+	}
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(m.ChunksDeleted, m.ChunksFailed)
+	counters, err := registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, counter := range counters {
+		if got := counter.Metric[0].GetCounter().GetValue(); got != 1 {
+			t.Errorf("%s = %v, want 1", counter.GetName(), got)
+		}
+	}
 }
 
 func TestCleanerCoalescesRapidEnqueues(t *testing.T) {
 	store := newBlockingStore()
 	cfg := testConfig(250, 0)
+	cfg.Snapshot.CleanupStrategy = "list"
 	c := NewCleaner(testLogger(), cfg, store, nil)
 	c.Start()
 	defer c.Stop()
@@ -196,7 +252,7 @@ func TestCleanerBoundedBatchingAndRateLimiting(t *testing.T) {
 }
 
 func TestCleanerStopsPromptlyMidCleanup(t *testing.T) {
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	seedChunks(t, store, 1, 200)
 
 	cfg := testConfig(1, 50*time.Millisecond)
@@ -229,13 +285,13 @@ func TestCleanerRetriesFailedChunksOnNextEnqueue(t *testing.T) {
 	// Chunk 2 deletes fine, chunk 1 fails — so this run is partial and
 	// lastCleaned must not advance past it.
 	waitFor(t, time.Second, func() bool {
-		_, _, err := store.Get(context.Background(), datastore.ChunkKey(2))
+		_, err := store.Head(context.Background(), datastore.ChunkKey(2))
 		return errors.Is(err, storage.ErrNotFound)
 	})
 	if got := c.LastCleaned(); got == 2 {
 		t.Fatalf("LastCleaned() = %d, expected it to stay below 2 after a partial run", got)
 	}
-	if _, _, err := store.Get(context.Background(), datastore.ChunkKey(1)); err != nil {
+	if _, err := store.Head(context.Background(), datastore.ChunkKey(1)); err != nil {
 		t.Fatalf("chunk at revision 1 was expected to still exist after its failed delete, got err=%v", err)
 	}
 
@@ -246,7 +302,7 @@ func TestCleanerRetriesFailedChunksOnNextEnqueue(t *testing.T) {
 	waitFor(t, time.Second, func() bool { return c.LastCleaned() == 3 })
 
 	for _, rev := range []int64{1, 2, 3} {
-		if _, _, err := store.Get(context.Background(), datastore.ChunkKey(rev)); !errors.Is(err, storage.ErrNotFound) {
+		if _, err := store.Head(context.Background(), datastore.ChunkKey(rev)); !errors.Is(err, storage.ErrNotFound) {
 			t.Errorf("chunk at revision %d should be deleted after the retry, got err=%v", rev, err)
 		}
 	}
@@ -290,8 +346,8 @@ func TestCleanerDoesNotAdvanceLastCleanedOnFailure(t *testing.T) {
 
 	// Wait for the run to settle: chunks 1,2,4,5 gone, chunk 3 still present.
 	waitFor(t, time.Second, func() bool {
-		_, _, err3 := store.Get(context.Background(), datastore.ChunkKey(3))
-		_, _, err5 := store.Get(context.Background(), datastore.ChunkKey(5))
+		_, err3 := store.Head(context.Background(), datastore.ChunkKey(3))
+		_, err5 := store.Head(context.Background(), datastore.ChunkKey(5))
 		return errors.Is(err5, storage.ErrNotFound) && err3 == nil
 	})
 
@@ -304,13 +360,13 @@ func TestCleanerDoesNotAdvanceLastCleanedOnFailure(t *testing.T) {
 	c.Enqueue(5)
 	waitFor(t, time.Second, func() bool { return c.LastCleaned() == 5 })
 
-	if _, _, err := store.Get(context.Background(), datastore.ChunkKey(3)); !errors.Is(err, storage.ErrNotFound) {
+	if _, err := store.Head(context.Background(), datastore.ChunkKey(3)); !errors.Is(err, storage.ErrNotFound) {
 		t.Errorf("chunk at revision 3 should be deleted after retry, got err=%v", err)
 	}
 }
 
 func TestCleanerInitializeWithSnapshotSetsStartingPoint(t *testing.T) {
-	c := NewCleaner(testLogger(), testConfig(250, 0), storage.NewMemoryStore(), nil)
+	c := NewCleaner(testLogger(), testConfig(250, 0), &memory.Bucket{}, nil)
 	c.InitializeWithSnapshot(&datastore.LatestSnapshotInfo{Found: true, Revision: 42})
 
 	if got := c.LastCleaned(); got != 42 {
@@ -336,14 +392,14 @@ func TestCleanerDirectStrategyDeletesWithoutListing(t *testing.T) {
 		t.Fatalf("expected one batch of 5 computed keys, got %v", batches)
 	}
 	for _, rev := range []int64{1, 2, 3, 4, 5} {
-		if _, _, err := store.Get(context.Background(), datastore.ChunkKey(rev)); !errors.Is(err, storage.ErrNotFound) {
+		if _, err := store.Head(context.Background(), datastore.ChunkKey(rev)); !errors.Is(err, storage.ErrNotFound) {
 			t.Errorf("chunk at revision %d should be deleted, got err=%v", rev, err)
 		}
 	}
 }
 
 func TestCleanerStartupSweepRemovesLeftoverChunks(t *testing.T) {
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	seedChunks(t, store, 10, 10)
 
 	cfg := testConfig(250, 0)
@@ -355,7 +411,7 @@ func TestCleanerStartupSweepRemovesLeftoverChunks(t *testing.T) {
 
 	c.Enqueue(50)
 	waitFor(t, time.Second, func() bool { return c.LastCleaned() == 50 })
-	if _, _, err := store.Get(context.Background(), datastore.ChunkKey(10)); !errors.Is(err, storage.ErrNotFound) {
+	if _, err := store.Head(context.Background(), datastore.ChunkKey(10)); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("chunk 10 left behind before startup should be swept, got err=%v", err)
 	}
 
@@ -365,7 +421,7 @@ func TestCleanerStartupSweepRemovesLeftoverChunks(t *testing.T) {
 	c.ResetSweep()
 	c.Enqueue(60)
 	waitFor(t, time.Second, func() bool { return c.LastCleaned() == 60 })
-	if _, _, err := store.Get(context.Background(), datastore.ChunkKey(20)); !errors.Is(err, storage.ErrNotFound) {
+	if _, err := store.Head(context.Background(), datastore.ChunkKey(20)); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("chunk 20 should be swept after ResetSweep, got err=%v", err)
 	}
 }
@@ -406,7 +462,7 @@ func TestCleanerHoldsAtCeilingUntilChunkIsWritten(t *testing.T) {
 	c.Wake()
 	waitFor(t, time.Second, func() bool { return c.LastCleaned() == 100 })
 
-	if _, _, err := store.Get(context.Background(), datastore.ChunkKey(100)); !errors.Is(err, storage.ErrNotFound) {
+	if _, err := store.Head(context.Background(), datastore.ChunkKey(100)); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("chunk 100 written after the snapshot should be deleted, got err=%v", err)
 	}
 	for key, n := range requestedKeys(store) {
@@ -446,7 +502,7 @@ func TestCleanerCleansFlushLandingBelowSnapshotRevision(t *testing.T) {
 	waitFor(t, time.Second, func() bool { return c.LastCleaned() == 100 })
 
 	for _, rev := range []int64{97, 100} {
-		if _, _, err := store.Get(context.Background(), datastore.ChunkKey(rev)); !errors.Is(err, storage.ErrNotFound) {
+		if _, err := store.Head(context.Background(), datastore.ChunkKey(rev)); !errors.Is(err, storage.ErrNotFound) {
 			t.Errorf("chunk %d should be deleted, got err=%v", rev, err)
 		}
 	}
@@ -458,7 +514,7 @@ func TestCleanerCleansFlushLandingBelowSnapshotRevision(t *testing.T) {
 }
 
 func TestCleanerDoesNotPassCeilingAboveSnapshot(t *testing.T) {
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	seedChunks(t, store, 1, 20)
 
 	c := NewCleaner(testLogger(), testConfig(250, 0), store, nil)
@@ -469,7 +525,7 @@ func TestCleanerDoesNotPassCeilingAboveSnapshot(t *testing.T) {
 	c.Enqueue(10)
 	waitFor(t, time.Second, func() bool { return c.LastCleaned() == 10 })
 
-	if _, _, err := store.Get(context.Background(), datastore.ChunkKey(11)); err != nil {
+	if _, err := store.Head(context.Background(), datastore.ChunkKey(11)); err != nil {
 		t.Fatalf("chunk 11 is above the snapshot and must be kept, got err=%v", err)
 	}
 }
@@ -487,7 +543,7 @@ func TestCleanerRetriesPartialRunWithoutNewSnapshot(t *testing.T) {
 	c.Enqueue(3)
 	waitFor(t, time.Second, func() bool { return c.LastCleaned() == 3 })
 
-	if _, _, err := store.Get(context.Background(), datastore.ChunkKey(2)); !errors.Is(err, storage.ErrNotFound) {
+	if _, err := store.Head(context.Background(), datastore.ChunkKey(2)); !errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("chunk 2 should be deleted by the retry, got err=%v", err)
 	}
 }

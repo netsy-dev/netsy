@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/podplane/s3lect"
+	"github.com/podplane/s3lect/v3"
 
 	"github.com/netsy-dev/netsy/v2/internal/discovery"
 	"github.com/netsy-dev/netsy/v2/internal/nodestate"
 	"github.com/netsy-dev/netsy/v2/internal/peerclient"
-	"github.com/netsy-dev/netsy/v2/internal/storage"
+	"github.com/podplane/adapters/storage/memory"
 )
 
 type mockDB struct {
@@ -38,7 +38,7 @@ func newElectionTestServer() *Server {
 	return NewServer(
 		slog.Default(),
 		"test-cluster",
-		storage.NewMemoryStore(),
+		&memory.Bucket{},
 		state,
 		time.Second,
 		0,
@@ -168,7 +168,7 @@ func TestPrimaryTerm(t *testing.T) {
 	s.nodeMap.SetReady()
 	s.nodeMap.Add(NodeEntry{NodeID: "node-a", HealthState: nodestate.HealthHealthy, PrimaryState: nodestate.PrimaryReplica})
 	s.state.SetClusterElector(nodestate.NodeInfo{NodeID: "node-a"}, 4)
-	s.leadership = func() *s3lect.LeadershipStatus { return &s3lect.LeadershipStatus{Term: 4, IsLeader: true} }
+	s.leadership = func() s3lect.LeadershipStatus { return s3lect.LeadershipStatus{Term: 4, IsLeader: true} }
 	l := discovery.PrimaryLease{NodeID: "node-a", ElectorTerm: 3, PrimaryTerm: 9, LastUpdated: time.Now()}
 	if err := l.Store(t.Context(), s.store); err != nil {
 		t.Fatal(err)

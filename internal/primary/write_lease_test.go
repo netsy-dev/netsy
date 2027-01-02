@@ -7,6 +7,7 @@ package primary
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"testing"
 	"testing/synctest"
@@ -19,7 +20,8 @@ import (
 	"github.com/netsy-dev/netsy/v2/internal/nodestate"
 	"github.com/netsy-dev/netsy/v2/internal/peerclient"
 	"github.com/netsy-dev/netsy/v2/internal/proto"
-	"github.com/netsy-dev/netsy/v2/internal/storage"
+	"github.com/podplane/adapters/storage"
+	"github.com/podplane/adapters/storage/memory"
 )
 
 type nominationElector struct {
@@ -41,7 +43,7 @@ func (e *nominationElector) GetClusterState(context.Context, *emptypb.Empty) (*p
 // nominatedServer prepares a pending nomination, without starting services.
 func nominatedServer(t *testing.T) (*Server, nodestate.ClusterState, *nominationElector) {
 	t.Helper()
-	store := storage.NewMemoryStore()
+	store := &memory.Bucket{}
 	s := &Server{
 		config: &config.Config{}, storageClient: store,
 		logger: slog.Default(), state: nodestate.New(slog.Default()),
@@ -126,28 +128,28 @@ func TestWriteLease(t *testing.T) {
 		if err != nil || released.NodeID != "" || released.PrimaryTerm != 7 {
 			t.Fatalf("released record: %+v, %v", released, err)
 		}
-		if err := l.Store(t.Context(), s.storageClient); !errors.Is(err, storage.ErrPrecondition) {
+		if err := l.Store(t.Context(), s.storageClient); !errors.Is(err, storage.ErrPreconditionFailed) {
 			t.Fatalf("stale renewal: %v", err)
 		}
 	})
 }
 
 type renewalStore struct {
-	storage.ObjectStorage
+	storage.Bucket
 	puts    int
 	failure error
 }
 
-// PutIfMatchETag lets the claim succeed, then fails or delays renewals.
-func (s *renewalStore) PutIfMatchETag(ctx context.Context, key string, data []byte, etag string) (string, error) {
+// Put lets the claim succeed, then fails or delays renewals.
+func (s *renewalStore) Put(ctx context.Context, key string, body io.Reader, size int64, opts ...storage.PutOption) (storage.ObjectInfo, error) {
 	s.puts++
 	if s.puts > 1 {
 		if s.failure != nil {
-			return "", s.failure
+			return storage.ObjectInfo{}, s.failure
 		}
 		time.Sleep(11 * time.Second)
 	}
-	return s.ObjectStorage.PutIfMatchETag(ctx, key, data, etag)
+	return s.Bucket.Put(ctx, key, body, size, opts...)
 }
 
 // TestLeaseLoss distinguishes lost ownership from a retryable outage and
@@ -158,14 +160,14 @@ func TestLeaseLoss(t *testing.T) {
 		failure error
 		stop    time.Duration
 	}{
-		{"conflict", storage.ErrPrecondition, 5 * time.Second},
+		{"conflict", storage.ErrPreconditionFailed, 5 * time.Second},
 		{"outage", errors.New("unavailable"), 15 * time.Second},
 		{"late success", nil, 16 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s, cs, _ := nominatedServer(t)
-				s.storageClient = &renewalStore{ObjectStorage: s.storageClient, failure: tc.failure}
+				s.storageClient = &renewalStore{Bucket: s.storageClient, failure: tc.failure}
 				start := time.Now()
 				done := make(chan error, 1)
 				go func() { done <- s.runLease(t.Context(), cs) }()
@@ -182,21 +184,21 @@ func TestLeaseLoss(t *testing.T) {
 }
 
 type slowFailedPutStore struct {
-	*storage.MemoryStore
+	memory.Bucket
 	attempts int
 }
 
-// PutIfMatch delays the failure until the test lease has expired.
-func (s *slowFailedPutStore) PutIfMatch(context.Context, string, []byte, string) error {
+// Put delays the failure until the test lease has expired.
+func (s *slowFailedPutStore) Put(context.Context, string, io.Reader, int64, ...storage.PutOption) (storage.ObjectInfo, error) {
 	s.attempts++
 	time.Sleep(2 * time.Second)
-	return errors.New("upload failed")
+	return storage.ObjectInfo{}, errors.New("upload failed")
 }
 
 // TestWriteChunkDoesNotRetryAfterLeaseExpiry bounds retries by the lease.
 func TestWriteChunkDoesNotRetryAfterLeaseExpiry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		store := &slowFailedPutStore{MemoryStore: storage.NewMemoryStore()}
+		store := &slowFailedPutStore{}
 		srv := &Server{logger: slog.Default(), storageClient: store, writeLease: &writeLease{}}
 		attempted, err := srv.writeChunk(t.Context(), "chunk", []byte("data"))
 		if attempted || !errors.Is(err, errWriteLeaseExpired) || store.attempts != 0 {
