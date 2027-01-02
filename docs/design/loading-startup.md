@@ -13,7 +13,7 @@ Every Node starts in `Loading`. Before serving Client requests, it:
 1. Checks its certificates against the Node ID, Cluster ID and Advertise Addresses. It opens SQLite, creates the schema if needed and rejects an incompatible schema version.
 2. [Registers with the Primary](leader-election.md#service-discovery-for-nodes), retrying if the Primary changes or isn't ready. The Primary registers itself locally.
 3. Restores the latest snapshot and subsequent chunks, even if SQLite already contains Records. Clients see only consecutive, confirmed Revisions. The Node keeps later Records for the election because the previous Primary may have acknowledged them before uploading them.
-4. If a remote Primary is ready, opens `Follow` and [catches up on missed Records](storage-replication.md#replica-catch-up). `Initial` supplies the Committed Revision and Compaction Revision. The Node saves any nonzero Compaction Revision before serving Watches.
+4. If a remote Primary is ready, opens `Follow` and [catches up on missed Records](storage-replication.md#replica-catch-up). `CaughtUp` supplies the Committed Revision and Compaction Revision. The Node saves any nonzero Compaction Revision before serving Watches.
 
 Without a ready remote Primary, the Node uses its local Compaction Revision. If the `compactions` table is empty, it derives that value from consecutive compacted rows.
 

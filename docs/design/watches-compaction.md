@@ -26,7 +26,7 @@ The __Peer__ API of each __Node__ exposes an endpoint whereby the global min(ini
 
 If a Node has no active Watches, it returns its current `committed_revision` as the minimum revision.
 
-Each Node also persists the latest accepted Compaction Revision locally. A restarting Replica learns the Compaction Revision from `Initial` on the `Follow` stream, without waiting for the next compaction cycle.
+Each Node also persists the latest accepted Compaction Revision locally. A restarting Replica learns the Compaction Revision from `CaughtUp` on the `Follow` stream, without waiting for the next compaction cycle.
 
 ## What is Compaction?
 

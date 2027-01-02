@@ -44,6 +44,11 @@ type PrimaryClient interface {
 	DeregisterNode(ctx context.Context, in *DeregisterNodeRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	GetClusterState(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*ClusterState, error)
 	GetMemberList(ctx context.Context, in *GetMemberListRequest, opts ...grpc.CallOption) (*GetMemberListResponse, error)
+	// The Replica sends one FollowRequest. The Primary sends missed Records
+	// in Revision order, then sends CaughtUp even if none were missed.
+	// The Replica sends a Receipt for each live Record, never during catch-up.
+	// If the stream ends, reconnect with the last confirmed Revision and
+	// the current Primary term.
 	Follow(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[ReplicaMessage, PrimaryMessage], error)
 	SendHeartbeat(ctx context.Context, in *NodeState, opts ...grpc.CallOption) (*emptypb.Empty, error)
 }
@@ -131,6 +136,11 @@ type PrimaryServer interface {
 	DeregisterNode(context.Context, *DeregisterNodeRequest) (*emptypb.Empty, error)
 	GetClusterState(context.Context, *emptypb.Empty) (*ClusterState, error)
 	GetMemberList(context.Context, *GetMemberListRequest) (*GetMemberListResponse, error)
+	// The Replica sends one FollowRequest. The Primary sends missed Records
+	// in Revision order, then sends CaughtUp even if none were missed.
+	// The Replica sends a Receipt for each live Record, never during catch-up.
+	// If the stream ends, reconnect with the last confirmed Revision and
+	// the current Primary term.
 	Follow(grpc.BidiStreamingServer[ReplicaMessage, PrimaryMessage]) error
 	SendHeartbeat(context.Context, *NodeState) (*emptypb.Empty, error)
 	mustEmbedUnimplementedPrimaryServer()

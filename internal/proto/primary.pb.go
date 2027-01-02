@@ -338,30 +338,32 @@ func (x *MemberEntry) GetPeerAdvertiseAddress() string {
 	return ""
 }
 
-// Initial follows any missed Records on a new Follow stream,
-// providing the Replica with the current committed and compaction revisions.
-type Initial struct {
-	state              protoimpl.MessageState `protogen:"open.v1"`
-	CommittedRevision  int64                  `protobuf:"varint,1,opt,name=committed_revision,json=committedRevision,proto3" json:"committed_revision,omitempty"`
-	CompactionRevision int64                  `protobuf:"varint,2,opt,name=compaction_revision,json=compactionRevision,proto3" json:"compaction_revision,omitempty"` // 0 if no Compaction Revision accepted yet
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+// ReplicaMessage opens the stream or acknowledges a live Record.
+type ReplicaMessage struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Types that are valid to be assigned to Payload:
+	//
+	//	*ReplicaMessage_Follow
+	//	*ReplicaMessage_Receipt
+	Payload       isReplicaMessage_Payload `protobuf_oneof:"payload"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
-func (x *Initial) Reset() {
-	*x = Initial{}
+func (x *ReplicaMessage) Reset() {
+	*x = ReplicaMessage{}
 	mi := &file_proto_primary_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *Initial) String() string {
+func (x *ReplicaMessage) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*Initial) ProtoMessage() {}
+func (*ReplicaMessage) ProtoMessage() {}
 
-func (x *Initial) ProtoReflect() protoreflect.Message {
+func (x *ReplicaMessage) ProtoReflect() protoreflect.Message {
 	mi := &file_proto_primary_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -373,31 +375,220 @@ func (x *Initial) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use Initial.ProtoReflect.Descriptor instead.
-func (*Initial) Descriptor() ([]byte, []int) {
+// Deprecated: Use ReplicaMessage.ProtoReflect.Descriptor instead.
+func (*ReplicaMessage) Descriptor() ([]byte, []int) {
 	return file_proto_primary_proto_rawDescGZIP(), []int{6}
 }
 
-func (x *Initial) GetCommittedRevision() int64 {
+func (x *ReplicaMessage) GetPayload() isReplicaMessage_Payload {
+	if x != nil {
+		return x.Payload
+	}
+	return nil
+}
+
+func (x *ReplicaMessage) GetFollow() *FollowRequest {
+	if x != nil {
+		if x, ok := x.Payload.(*ReplicaMessage_Follow); ok {
+			return x.Follow
+		}
+	}
+	return nil
+}
+
+func (x *ReplicaMessage) GetReceipt() *Receipt {
+	if x != nil {
+		if x, ok := x.Payload.(*ReplicaMessage_Receipt); ok {
+			return x.Receipt
+		}
+	}
+	return nil
+}
+
+type isReplicaMessage_Payload interface {
+	isReplicaMessage_Payload()
+}
+
+type ReplicaMessage_Follow struct {
+	Follow *FollowRequest `protobuf:"bytes,3,opt,name=follow,proto3,oneof"`
+}
+
+type ReplicaMessage_Receipt struct {
+	Receipt *Receipt `protobuf:"bytes,4,opt,name=receipt,proto3,oneof"`
+}
+
+func (*ReplicaMessage_Follow) isReplicaMessage_Payload() {}
+
+func (*ReplicaMessage_Receipt) isReplicaMessage_Payload() {}
+
+// FollowRequest asks the Active Primary for Records after resume_after.
+// The Primary rejects stale terms and Revisions ahead of its own.
+type FollowRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ResumeAfter   int64                  `protobuf:"varint,1,opt,name=resume_after,json=resumeAfter,proto3" json:"resume_after,omitempty"` // Last confirmed Revision, or zero if none.
+	PrimaryTerm   uint64                 `protobuf:"varint,2,opt,name=primary_term,json=primaryTerm,proto3" json:"primary_term,omitempty"` // Must match the current, nonzero Primary term.
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *FollowRequest) Reset() {
+	*x = FollowRequest{}
+	mi := &file_proto_primary_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FollowRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FollowRequest) ProtoMessage() {}
+
+func (x *FollowRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_primary_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FollowRequest.ProtoReflect.Descriptor instead.
+func (*FollowRequest) Descriptor() ([]byte, []int) {
+	return file_proto_primary_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *FollowRequest) GetResumeAfter() int64 {
+	if x != nil {
+		return x.ResumeAfter
+	}
+	return 0
+}
+
+func (x *FollowRequest) GetPrimaryTerm() uint64 {
+	if x != nil {
+		return x.PrimaryTerm
+	}
+	return 0
+}
+
+// Receipt confirms that the Replica has saved a live Record locally.
+type Receipt struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Revision      int64                  `protobuf:"varint,1,opt,name=revision,proto3" json:"revision,omitempty"`  // Positive Revision of the live Record.
+	Heartbeat     *NodeState             `protobuf:"bytes,2,opt,name=heartbeat,proto3" json:"heartbeat,omitempty"` // Must identify the authenticated Replica.
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Receipt) Reset() {
+	*x = Receipt{}
+	mi := &file_proto_primary_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Receipt) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Receipt) ProtoMessage() {}
+
+func (x *Receipt) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_primary_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Receipt.ProtoReflect.Descriptor instead.
+func (*Receipt) Descriptor() ([]byte, []int) {
+	return file_proto_primary_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *Receipt) GetRevision() int64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+func (x *Receipt) GetHeartbeat() *NodeState {
+	if x != nil {
+		return x.Heartbeat
+	}
+	return nil
+}
+
+// CaughtUp marks the start of live replication. The Replica must have
+// confirmed exactly committed_revision. Newer writes may already be queued.
+type CaughtUp struct {
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	CommittedRevision  int64                  `protobuf:"varint,1,opt,name=committed_revision,json=committedRevision,proto3" json:"committed_revision,omitempty"`
+	CompactionRevision int64                  `protobuf:"varint,2,opt,name=compaction_revision,json=compactionRevision,proto3" json:"compaction_revision,omitempty"` // 0 if no Compaction Revision accepted yet
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *CaughtUp) Reset() {
+	*x = CaughtUp{}
+	mi := &file_proto_primary_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CaughtUp) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CaughtUp) ProtoMessage() {}
+
+func (x *CaughtUp) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_primary_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CaughtUp.ProtoReflect.Descriptor instead.
+func (*CaughtUp) Descriptor() ([]byte, []int) {
+	return file_proto_primary_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *CaughtUp) GetCommittedRevision() int64 {
 	if x != nil {
 		return x.CommittedRevision
 	}
 	return 0
 }
 
-func (x *Initial) GetCompactionRevision() int64 {
+func (x *CaughtUp) GetCompactionRevision() int64 {
 	if x != nil {
 		return x.CompactionRevision
 	}
 	return 0
 }
 
-// PrimaryMessage is sent from Primary to Replica on the replication stream.
+// PrimaryMessage carries committed Records during catch-up. After CaughtUp,
+// Records are tentative until the Primary sends the matching commit.
 type PrimaryMessage struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Payload:
 	//
-	//	*PrimaryMessage_Initial
+	//	*PrimaryMessage_CaughtUp
 	//	*PrimaryMessage_Record
 	//	*PrimaryMessage_Commit
 	//	*PrimaryMessage_Compact
@@ -408,7 +599,7 @@ type PrimaryMessage struct {
 
 func (x *PrimaryMessage) Reset() {
 	*x = PrimaryMessage{}
-	mi := &file_proto_primary_proto_msgTypes[7]
+	mi := &file_proto_primary_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -420,7 +611,7 @@ func (x *PrimaryMessage) String() string {
 func (*PrimaryMessage) ProtoMessage() {}
 
 func (x *PrimaryMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_primary_proto_msgTypes[7]
+	mi := &file_proto_primary_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -433,7 +624,7 @@ func (x *PrimaryMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PrimaryMessage.ProtoReflect.Descriptor instead.
 func (*PrimaryMessage) Descriptor() ([]byte, []int) {
-	return file_proto_primary_proto_rawDescGZIP(), []int{7}
+	return file_proto_primary_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *PrimaryMessage) GetPayload() isPrimaryMessage_Payload {
@@ -443,10 +634,10 @@ func (x *PrimaryMessage) GetPayload() isPrimaryMessage_Payload {
 	return nil
 }
 
-func (x *PrimaryMessage) GetInitial() *Initial {
+func (x *PrimaryMessage) GetCaughtUp() *CaughtUp {
 	if x != nil {
-		if x, ok := x.Payload.(*PrimaryMessage_Initial); ok {
-			return x.Initial
+		if x, ok := x.Payload.(*PrimaryMessage_CaughtUp); ok {
+			return x.CaughtUp
 		}
 	}
 	return nil
@@ -483,8 +674,8 @@ type isPrimaryMessage_Payload interface {
 	isPrimaryMessage_Payload()
 }
 
-type PrimaryMessage_Initial struct {
-	Initial *Initial `protobuf:"bytes,1,opt,name=initial,proto3,oneof"`
+type PrimaryMessage_CaughtUp struct {
+	CaughtUp *CaughtUp `protobuf:"bytes,1,opt,name=caught_up,json=caughtUp,proto3,oneof"`
 }
 
 type PrimaryMessage_Record struct {
@@ -499,66 +690,13 @@ type PrimaryMessage_Compact struct {
 	Compact int64 `protobuf:"varint,4,opt,name=compact,proto3,oneof"` // compaction_revision
 }
 
-func (*PrimaryMessage_Initial) isPrimaryMessage_Payload() {}
+func (*PrimaryMessage_CaughtUp) isPrimaryMessage_Payload() {}
 
 func (*PrimaryMessage_Record) isPrimaryMessage_Payload() {}
 
 func (*PrimaryMessage_Commit) isPrimaryMessage_Payload() {}
 
 func (*PrimaryMessage_Compact) isPrimaryMessage_Payload() {}
-
-// ReplicaMessage is sent from Replica to Primary on the replication stream.
-type ReplicaMessage struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Revision      int64                  `protobuf:"varint,1,opt,name=revision,proto3" json:"revision,omitempty"`  // the revision being receipted
-	Heartbeat     *NodeState             `protobuf:"bytes,2,opt,name=heartbeat,proto3" json:"heartbeat,omitempty"` // embedded heartbeat
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *ReplicaMessage) Reset() {
-	*x = ReplicaMessage{}
-	mi := &file_proto_primary_proto_msgTypes[8]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ReplicaMessage) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ReplicaMessage) ProtoMessage() {}
-
-func (x *ReplicaMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_primary_proto_msgTypes[8]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ReplicaMessage.ProtoReflect.Descriptor instead.
-func (*ReplicaMessage) Descriptor() ([]byte, []int) {
-	return file_proto_primary_proto_rawDescGZIP(), []int{8}
-}
-
-func (x *ReplicaMessage) GetRevision() int64 {
-	if x != nil {
-		return x.Revision
-	}
-	return 0
-}
-
-func (x *ReplicaMessage) GetHeartbeat() *NodeState {
-	if x != nil {
-		return x.Heartbeat
-	}
-	return nil
-}
 
 var File_proto_primary_proto protoreflect.FileDescriptor
 
@@ -581,19 +719,26 @@ const file_proto_primary_proto_rawDesc = "" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12\x1b\n" +
 	"\tmember_id\x18\x02 \x01(\x04R\bmemberId\x128\n" +
 	"\x18client_advertise_address\x18\x03 \x01(\tR\x16clientAdvertiseAddress\x124\n" +
-	"\x16peer_advertise_address\x18\x04 \x01(\tR\x14peerAdvertiseAddress\"i\n" +
-	"\aInitial\x12-\n" +
+	"\x16peer_advertise_address\x18\x04 \x01(\tR\x14peerAdvertiseAddress\"\x83\x01\n" +
+	"\x0eReplicaMessage\x12.\n" +
+	"\x06follow\x18\x03 \x01(\v2\x14.netsy.FollowRequestH\x00R\x06follow\x12*\n" +
+	"\areceipt\x18\x04 \x01(\v2\x0e.netsy.ReceiptH\x00R\areceiptB\t\n" +
+	"\apayloadJ\x04\b\x01\x10\x02J\x04\b\x02\x10\x03\"U\n" +
+	"\rFollowRequest\x12!\n" +
+	"\fresume_after\x18\x01 \x01(\x03R\vresumeAfter\x12!\n" +
+	"\fprimary_term\x18\x02 \x01(\x04R\vprimaryTerm\"U\n" +
+	"\aReceipt\x12\x1a\n" +
+	"\brevision\x18\x01 \x01(\x03R\brevision\x12.\n" +
+	"\theartbeat\x18\x02 \x01(\v2\x10.netsy.NodeStateR\theartbeat\"j\n" +
+	"\bCaughtUp\x12-\n" +
 	"\x12committed_revision\x18\x01 \x01(\x03R\x11committedRevision\x12/\n" +
-	"\x13compaction_revision\x18\x02 \x01(\x03R\x12compactionRevision\"\xa6\x01\n" +
-	"\x0ePrimaryMessage\x12*\n" +
-	"\ainitial\x18\x01 \x01(\v2\x0e.netsy.InitialH\x00R\ainitial\x12'\n" +
+	"\x13compaction_revision\x18\x02 \x01(\x03R\x12compactionRevision\"\xaa\x01\n" +
+	"\x0ePrimaryMessage\x12.\n" +
+	"\tcaught_up\x18\x01 \x01(\v2\x0f.netsy.CaughtUpH\x00R\bcaughtUp\x12'\n" +
 	"\x06record\x18\x02 \x01(\v2\r.netsy.RecordH\x00R\x06record\x12\x18\n" +
 	"\x06commit\x18\x03 \x01(\x03H\x00R\x06commit\x12\x1a\n" +
 	"\acompact\x18\x04 \x01(\x03H\x00R\acompactB\t\n" +
-	"\apayload\"\\\n" +
-	"\x0eReplicaMessage\x12\x1a\n" +
-	"\brevision\x18\x01 \x01(\x03R\brevision\x12.\n" +
-	"\theartbeat\x18\x02 \x01(\v2\x10.netsy.NodeStateR\theartbeat2\x9d\x03\n" +
+	"\apayload2\x9d\x03\n" +
 	"\aPrimary\x12G\n" +
 	"\fRegisterNode\x12\x1a.netsy.RegisterNodeRequest\x1a\x1b.netsy.RegisterNodeResponse\x12F\n" +
 	"\x0eDeregisterNode\x12\x1c.netsy.DeregisterNodeRequest\x1a\x16.google.protobuf.Empty\x12>\n" +
@@ -614,7 +759,7 @@ func file_proto_primary_proto_rawDescGZIP() []byte {
 	return file_proto_primary_proto_rawDescData
 }
 
-var file_proto_primary_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
+var file_proto_primary_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_proto_primary_proto_goTypes = []any{
 	(*RegisterNodeRequest)(nil),   // 0: netsy.RegisterNodeRequest
 	(*RegisterNodeResponse)(nil),  // 1: netsy.RegisterNodeResponse
@@ -622,37 +767,41 @@ var file_proto_primary_proto_goTypes = []any{
 	(*GetMemberListRequest)(nil),  // 3: netsy.GetMemberListRequest
 	(*GetMemberListResponse)(nil), // 4: netsy.GetMemberListResponse
 	(*MemberEntry)(nil),           // 5: netsy.MemberEntry
-	(*Initial)(nil),               // 6: netsy.Initial
-	(*PrimaryMessage)(nil),        // 7: netsy.PrimaryMessage
-	(*ReplicaMessage)(nil),        // 8: netsy.ReplicaMessage
-	(*ClusterState)(nil),          // 9: netsy.ClusterState
-	(*Record)(nil),                // 10: netsy.Record
-	(*NodeState)(nil),             // 11: netsy.NodeState
-	(*emptypb.Empty)(nil),         // 12: google.protobuf.Empty
+	(*ReplicaMessage)(nil),        // 6: netsy.ReplicaMessage
+	(*FollowRequest)(nil),         // 7: netsy.FollowRequest
+	(*Receipt)(nil),               // 8: netsy.Receipt
+	(*CaughtUp)(nil),              // 9: netsy.CaughtUp
+	(*PrimaryMessage)(nil),        // 10: netsy.PrimaryMessage
+	(*ClusterState)(nil),          // 11: netsy.ClusterState
+	(*NodeState)(nil),             // 12: netsy.NodeState
+	(*Record)(nil),                // 13: netsy.Record
+	(*emptypb.Empty)(nil),         // 14: google.protobuf.Empty
 }
 var file_proto_primary_proto_depIdxs = []int32{
-	9,  // 0: netsy.RegisterNodeResponse.cluster_state:type_name -> netsy.ClusterState
+	11, // 0: netsy.RegisterNodeResponse.cluster_state:type_name -> netsy.ClusterState
 	5,  // 1: netsy.GetMemberListResponse.members:type_name -> netsy.MemberEntry
-	6,  // 2: netsy.PrimaryMessage.initial:type_name -> netsy.Initial
-	10, // 3: netsy.PrimaryMessage.record:type_name -> netsy.Record
-	11, // 4: netsy.ReplicaMessage.heartbeat:type_name -> netsy.NodeState
-	0,  // 5: netsy.Primary.RegisterNode:input_type -> netsy.RegisterNodeRequest
-	2,  // 6: netsy.Primary.DeregisterNode:input_type -> netsy.DeregisterNodeRequest
-	12, // 7: netsy.Primary.GetClusterState:input_type -> google.protobuf.Empty
-	3,  // 8: netsy.Primary.GetMemberList:input_type -> netsy.GetMemberListRequest
-	8,  // 9: netsy.Primary.Follow:input_type -> netsy.ReplicaMessage
-	11, // 10: netsy.Primary.SendHeartbeat:input_type -> netsy.NodeState
-	1,  // 11: netsy.Primary.RegisterNode:output_type -> netsy.RegisterNodeResponse
-	12, // 12: netsy.Primary.DeregisterNode:output_type -> google.protobuf.Empty
-	9,  // 13: netsy.Primary.GetClusterState:output_type -> netsy.ClusterState
-	4,  // 14: netsy.Primary.GetMemberList:output_type -> netsy.GetMemberListResponse
-	7,  // 15: netsy.Primary.Follow:output_type -> netsy.PrimaryMessage
-	12, // 16: netsy.Primary.SendHeartbeat:output_type -> google.protobuf.Empty
-	11, // [11:17] is the sub-list for method output_type
-	5,  // [5:11] is the sub-list for method input_type
-	5,  // [5:5] is the sub-list for extension type_name
-	5,  // [5:5] is the sub-list for extension extendee
-	0,  // [0:5] is the sub-list for field type_name
+	7,  // 2: netsy.ReplicaMessage.follow:type_name -> netsy.FollowRequest
+	8,  // 3: netsy.ReplicaMessage.receipt:type_name -> netsy.Receipt
+	12, // 4: netsy.Receipt.heartbeat:type_name -> netsy.NodeState
+	9,  // 5: netsy.PrimaryMessage.caught_up:type_name -> netsy.CaughtUp
+	13, // 6: netsy.PrimaryMessage.record:type_name -> netsy.Record
+	0,  // 7: netsy.Primary.RegisterNode:input_type -> netsy.RegisterNodeRequest
+	2,  // 8: netsy.Primary.DeregisterNode:input_type -> netsy.DeregisterNodeRequest
+	14, // 9: netsy.Primary.GetClusterState:input_type -> google.protobuf.Empty
+	3,  // 10: netsy.Primary.GetMemberList:input_type -> netsy.GetMemberListRequest
+	6,  // 11: netsy.Primary.Follow:input_type -> netsy.ReplicaMessage
+	12, // 12: netsy.Primary.SendHeartbeat:input_type -> netsy.NodeState
+	1,  // 13: netsy.Primary.RegisterNode:output_type -> netsy.RegisterNodeResponse
+	14, // 14: netsy.Primary.DeregisterNode:output_type -> google.protobuf.Empty
+	11, // 15: netsy.Primary.GetClusterState:output_type -> netsy.ClusterState
+	4,  // 16: netsy.Primary.GetMemberList:output_type -> netsy.GetMemberListResponse
+	10, // 17: netsy.Primary.Follow:output_type -> netsy.PrimaryMessage
+	14, // 18: netsy.Primary.SendHeartbeat:output_type -> google.protobuf.Empty
+	13, // [13:19] is the sub-list for method output_type
+	7,  // [7:13] is the sub-list for method input_type
+	7,  // [7:7] is the sub-list for extension type_name
+	7,  // [7:7] is the sub-list for extension extendee
+	0,  // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_proto_primary_proto_init() }
@@ -662,8 +811,12 @@ func file_proto_primary_proto_init() {
 	}
 	file_proto_record_proto_init()
 	file_proto_state_proto_init()
-	file_proto_primary_proto_msgTypes[7].OneofWrappers = []any{
-		(*PrimaryMessage_Initial)(nil),
+	file_proto_primary_proto_msgTypes[6].OneofWrappers = []any{
+		(*ReplicaMessage_Follow)(nil),
+		(*ReplicaMessage_Receipt)(nil),
+	}
+	file_proto_primary_proto_msgTypes[10].OneofWrappers = []any{
+		(*PrimaryMessage_CaughtUp)(nil),
 		(*PrimaryMessage_Record)(nil),
 		(*PrimaryMessage_Commit)(nil),
 		(*PrimaryMessage_Compact)(nil),
@@ -674,7 +827,7 @@ func file_proto_primary_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_primary_proto_rawDesc), len(file_proto_primary_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   9,
+			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

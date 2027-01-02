@@ -80,7 +80,7 @@ func TestCatchUpPublishesOnlyConfirmedPrefix(t *testing.T) {
 	if _, err := db.ReplicateRecord(record("rolled back")); err != nil {
 		t.Fatal(err)
 	}
-	caughtUp := &proto.PrimaryMessage{Payload: &proto.PrimaryMessage_Initial{Initial: &proto.Initial{CommittedRevision: 1}}}
+	caughtUp := &proto.PrimaryMessage{Payload: &proto.PrimaryMessage_CaughtUp{CaughtUp: &proto.CaughtUp{CommittedRevision: 1}}}
 	stream := &catchUpStream{messages: []*proto.PrimaryMessage{caughtUp}}
 	if err := follower.processStream(t.Context(), stream, state.ClusterState()); err == nil || state.Committed() != 0 {
 		t.Fatal("trusted a tentative row without confirmation from the Primary")
@@ -101,9 +101,9 @@ func TestCatchUpResumesAfterEviction(t *testing.T) {
 	record := func(rev int64) *proto.PrimaryMessage {
 		return &proto.PrimaryMessage{Payload: &proto.PrimaryMessage_Record{Record: &proto.Record{Revision: rev, Key: []byte(fmt.Sprintf("key-%d", rev)), Created: true, Value: []byte("value")}}}
 	}
-	caughtUp := &proto.PrimaryMessage{Payload: &proto.PrimaryMessage_Initial{Initial: &proto.Initial{CommittedRevision: 3}}}
+	caughtUp := &proto.PrimaryMessage{Payload: &proto.PrimaryMessage_CaughtUp{CaughtUp: &proto.CaughtUp{CommittedRevision: 3}}}
 
-	// The Primary evicts the stream before sending revision 3 and Initial.
+	// The Primary evicts the stream before sending revision 3 and CaughtUp.
 	if err := follower.processStream(t.Context(), &catchUpStream{messages: []*proto.PrimaryMessage{record(1), record(2)}}, state.ClusterState()); err != nil {
 		t.Fatal(err)
 	}

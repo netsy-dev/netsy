@@ -123,11 +123,11 @@ For additional safety, a Primary will not count a Replica as healthy for quorum 
 
 ## Replica Catch-Up
 
-During [startup](loading-startup.md#health-from-loading-to-healthy), the Replica backfills from object storage. Once the Primary is ready, the Replica opens `Follow` and sends the current Primary term and its last confirmed Revision, or zero if none. When the term changes, it resumes from its last confirmed Revision without repeating backfill.
+During [startup](loading-startup.md#health-from-loading-to-healthy), the Replica backfills from object storage. Once the Primary is ready, the Replica opens `Follow` and sends a `FollowRequest` with the current Primary term and its last confirmed Revision (`resume_after`), or zero if none. When the term changes, it resumes from its last confirmed Revision without repeating backfill.
 
 When a `Follow` stream reconnects and the Primary has committed past the `committed_revision` the Replica last served, the Replica's local records in between are unconfirmed: some may be tentative records the Primary rolled back and then replaced at the same revision, for example after a quorum rollback. They are not deleted, because the Primary may have committed one of them on this Replica's Receipt, and deleting it would leave the write on fewer Nodes than quorum promised. Instead the Replica keeps serving reads at its last trusted `committed_revision`, which may be stale, until the Primary confirms or replaces those records during catch-up.
 
-The Primary sends missed Records in Revision order, starting with the Revision after the Replica's last confirmed one. Live updates wait in a queue until the Primary sends `Initial`, even if the Replica missed no Records. Each Record sent during catch-up is already committed, so the Replica confirms it as it arrives. If the queue fills or a Revision arrives out of sequence, the stream ends and the Replica resumes from its last confirmed Revision.
+The Primary sends missed Records in Revision order, starting with the Revision after the Replica's last confirmed one. Live updates wait in a queue until the Primary sends `CaughtUp`, even if the Replica missed no Records. Each Record sent during catch-up is already committed, so the Replica confirms it as it arrives. If the queue fills or a Revision arrives out of sequence, the stream ends and the Replica resumes from its last confirmed Revision.
 
 During catch-up, the Primary sends Records from SQLite, so the Replica need not wait for a Chunk to be uploaded or restart if its Chunk files have been cleaned up. The Replica inserts missing Records and overwrites unconfirmed Records with the Primary's copy. It sends Receipts only for live Records, so catch-up alone does not make it eligible for quorum.
 

@@ -20,7 +20,7 @@ description: "Overview of Netsy terminology, requirements, leader election, and 
 - __Receipt__: a message sent by a Replica to the Primary confirming that a Record has been durably committed to the Replica's local SQLite database. Every Receipt embeds a Heartbeat.
 - __Revision__: a monotonically increasing integer assigned by the Primary to each Record. Every write operation (create, update, delete) produces a new Record at the next revision number.
 - __Committed Revision__: the highest Revision that has been confirmed committed by the Primary (quorum met or written to object storage).
-- __Initial__: a message the Primary sends after any missed Records and before live updates on a `Follow` stream. It tells the Replica which Committed Revision it has caught up to and gives the Compaction Revision.
+- __CaughtUp__: a message the Primary sends after any missed Records and before live updates on a `Follow` stream. It tells the Replica which Committed Revision it has caught up to and gives the Compaction Revision.
 - __Commit__: a logical message sent by the Primary to Replicas on the replication stream, advancing the Committed Revision and allowing Replicas to serve Records up to that Revision to Clients and Watches.
 - __Compact__: a logical message sent by the Primary to Replicas on the replication stream, confirming the current Compaction Revision for watch-admission gating and per-Node compaction execution.
 - __Watch__: a long-lived subscription to key/key-range changes that streams ordered updates (puts/deletes) in real time as they are committed (at or below the `committed_revision`).
@@ -74,7 +74,7 @@ Each __Node__ has two state fields which can be read via the __Peer__ API:
 - The __Primary__ writes data to its SQLite database, object storage, and all __Replicas__.
     - In a __Cluster__ without enough `Healthy` __Replicas__ to meet the configured quorum threshold, writes are synchronous to the object storage bucket, and therefore it is the canonical system-of-record.
     - Where there are enough `Healthy` __Replicas__ to meet the quorum threshold, a transaction can be committed when those __Replicas__ confirm Receipt of the Record, and writes to object storage are asynchronous/buffered. See [Quorum Configuration](./storage-replication.md#quorum-configuration) for details.
-    - The __Primary__ sends any missed Records, then `Initial` with the Committed Revision and Compaction Revision. During live replication, `record` carries a Record, `commit` advances the __Committed Revision__, and `compact` advances the Compaction Revision. Records above the __Committed Revision__ are tentative and, if a rollback occurs, will be overwritten by a new transaction from the same __Primary__.
+    - The __Primary__ sends any missed Records, then `CaughtUp` with the Committed Revision and Compaction Revision. During live replication, `record` carries a Record, `commit` advances the __Committed Revision__, and `compact` advances the Compaction Revision. Records above the __Committed Revision__ are tentative and, if a rollback occurs, will be overwritten by a new transaction from the same __Primary__.
     - Data is sent to __Replicas__ via gRPC streams, and is stored in object storage using a custom [Netsy Data File](./data-files.md) format.
     - Replicas open `Follow` only for a ready Primary and the current `PrimaryTerm`.
 - If a `Healthy` Replica has a newer Revision, the Primary steps aside before accepting writes.

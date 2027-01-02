@@ -8,10 +8,8 @@ import (
 	"context"
 	"io"
 	"log/slog"
-	"strconv"
 
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	"github.com/netsy-dev/netsy/v2/internal/localdb"
@@ -100,8 +98,8 @@ func (s *Server) resetFollowStreams() {
 }
 
 // Follow implements the Primary.Follow bidirectional streaming RPC.
-// Each Replica sends its term and Revision in the stream headers. The Primary
-// sends any missed Records, then Initial, followed by live updates.
+// Each Replica opens a Follow stream with a FollowRequest. The Primary
+// sends any missed Records, then CaughtUp, followed by live updates.
 // The Replica sends a Receipt with an embedded Heartbeat for each live Record.
 func (s *Server) Follow(stream proto.Primary_FollowServer) error {
 	if err := s.requireActivePrimary(); err != nil {
@@ -113,18 +111,17 @@ func (s *Server) Follow(stream proto.Primary_FollowServer) error {
 		return status.Errorf(codes.Unauthenticated, "failed to identify peer: %v", err)
 	}
 
-	terms := metadata.ValueFromIncomingContext(stream.Context(), "netsy-primary-term")
-	revisions := metadata.ValueFromIncomingContext(stream.Context(), "netsy-resume-after")
-	if len(terms) != 1 || len(revisions) != 1 {
-		return status.Error(codes.InvalidArgument, "expected a Primary term and resume revision")
+	msg, err := stream.Recv()
+	if err != nil && err != io.EOF {
+		return err
 	}
-	term, err := strconv.ParseUint(terms[0], 10, 64)
-	if err != nil {
-		return status.Error(codes.InvalidArgument, "invalid Primary term")
+	req := msg.GetFollow()
+	if req == nil {
+		return status.Error(codes.InvalidArgument, "first message must be a FollowRequest")
 	}
-	replicaCommitted, err := strconv.ParseInt(revisions[0], 10, 64)
-	if err != nil || replicaCommitted < 0 {
-		return status.Error(codes.InvalidArgument, "invalid resume revision")
+	term, replicaCommitted := req.GetPrimaryTerm(), req.GetResumeAfter()
+	if replicaCommitted < 0 {
+		return status.Error(codes.InvalidArgument, "resume_after cannot be negative")
 	}
 
 	// Pin the SQLite snapshot and queue live writes under the same lock.
@@ -172,7 +169,7 @@ func (s *Server) Follow(stream proto.Primary_FollowServer) error {
 		logger.Info("follow stream closed")
 	}()
 
-	// One sender orders missed Records, Initial, and queued live updates. Returning
+	// One sender orders missed Records, CaughtUp, and queued live updates. Returning
 	// from the RPC cancels a blocked transport Send or Recv after eviction.
 	done := make(chan error, 2)
 	go func() {
@@ -203,7 +200,7 @@ func (s *Server) checkFollowTerm(term uint64) error {
 	return nil
 }
 
-// sendCatchUp sends any missed Records, then Initial even if none were missed.
+// sendCatchUp sends any missed Records, then CaughtUp even if none were missed.
 func (s *Server) sendCatchUp(stream proto.Primary_FollowServer, term uint64, rows *localdb.CatchUpRows, replicaCommitted, committed, compaction int64) error {
 	defer func() { _ = rows.Close() }()
 	for rev := replicaCommitted; rev < committed; rev++ {
@@ -219,8 +216,8 @@ func (s *Server) sendCatchUp(stream proto.Primary_FollowServer, term uint64, row
 		}
 	}
 	caughtUp := &proto.PrimaryMessage{
-		Payload: &proto.PrimaryMessage_Initial{
-			Initial: &proto.Initial{
+		Payload: &proto.PrimaryMessage_CaughtUp{
+			CaughtUp: &proto.CaughtUp{
 				CommittedRevision:  committed,
 				CompactionRevision: compaction,
 			},
@@ -252,7 +249,7 @@ func (s *Server) followSendLoop(stream proto.Primary_FollowServer, session *foll
 func (s *Server) followRecvLoop(stream proto.Primary_FollowServer, session *followSession, term uint64) error {
 	nodeID := session.nodeID
 	for {
-		receipt, err := stream.Recv()
+		msg, err := stream.Recv()
 		if err == io.EOF {
 			return nil
 		}
@@ -260,6 +257,7 @@ func (s *Server) followRecvLoop(stream proto.Primary_FollowServer, session *foll
 			return err
 		}
 
+		receipt := msg.GetReceipt()
 		if receipt.GetRevision() <= 0 {
 			return status.Error(codes.InvalidArgument, "expected a Receipt with a positive revision")
 		}

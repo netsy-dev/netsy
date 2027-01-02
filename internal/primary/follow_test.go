@@ -16,7 +16,6 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
-	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 
@@ -29,6 +28,7 @@ import (
 type catchUpStream struct {
 	proto.Primary_FollowServer
 	ctx     context.Context
+	first   *proto.ReplicaMessage
 	out     chan *proto.PrimaryMessage
 	recv    func() (*proto.ReplicaMessage, error)
 	started chan struct{}
@@ -51,8 +51,13 @@ func (f *catchUpStream) Send(m *proto.PrimaryMessage) error {
 	}
 }
 
-// Recv supplies scripted Receipts.
+// Recv supplies the opening request followed by scripted Receipts.
 func (f *catchUpStream) Recv() (*proto.ReplicaMessage, error) {
+	if f.first != nil {
+		msg := f.first
+		f.first = nil
+		return msg, nil
+	}
 	if f.recv != nil {
 		return f.recv()
 	}
@@ -85,12 +90,53 @@ func newFollowCatchUpTest(t *testing.T) (*Server, *catchUpStream, context.Cancel
 	cert := &x509.Certificate{URIs: []*url.URL{{Scheme: "netsy", Host: "cluster", Path: "/peer/replica"}}}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	t.Cleanup(cancel)
-	ctx = metadata.NewIncomingContext(ctx, metadata.Pairs("netsy-resume-after", "1", "netsy-primary-term", "7"))
 	f := &catchUpStream{
 		ctx: peer.NewContext(ctx, &peer.Peer{AuthInfo: credentials.TLSInfo{State: tls.ConnectionState{PeerCertificates: []*x509.Certificate{cert}}}}),
 		out: make(chan *proto.PrimaryMessage),
+		first: &proto.ReplicaMessage{Payload: &proto.ReplicaMessage_Follow{
+			Follow: &proto.FollowRequest{ResumeAfter: 1, PrimaryTerm: 7},
+		}},
 	}
 	return s, f, cancel
+}
+
+// TestFollowRequest checks that only a valid request can start catch-up.
+func TestFollowRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		first *proto.ReplicaMessage
+		want  codes.Code
+	}{
+		{"missing request", nil, codes.InvalidArgument},
+		{"receipt first", &proto.ReplicaMessage{Payload: &proto.ReplicaMessage_Receipt{Receipt: &proto.Receipt{Revision: 1}}}, codes.InvalidArgument},
+		{"negative revision", &proto.ReplicaMessage{Payload: &proto.ReplicaMessage_Follow{Follow: &proto.FollowRequest{PrimaryTerm: 7, ResumeAfter: -1}}}, codes.InvalidArgument},
+		{"ahead of primary", &proto.ReplicaMessage{Payload: &proto.ReplicaMessage_Follow{Follow: &proto.FollowRequest{PrimaryTerm: 7, ResumeAfter: 4}}}, codes.FailedPrecondition},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, _ := newFollowCatchUpTest(t)
+			f.first = tc.first
+			f.recv = func() (*proto.ReplicaMessage, error) { return nil, io.EOF }
+			if err := s.Follow(f); status.Code(err) != tc.want {
+				t.Fatalf("Follow() = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestFollowEmptyCatchUp checks that a Replica with no missed Records gets
+// CaughtUp immediately and cannot restart catch-up on the same stream.
+func TestFollowEmptyCatchUp(t *testing.T) {
+	s, f, _ := newFollowCatchUpTest(t)
+	f.first.GetFollow().ResumeAfter = 3
+	request := f.first
+	f.recv = func() (*proto.ReplicaMessage, error) { return request, nil }
+	f.out = make(chan *proto.PrimaryMessage, 1)
+	if err := s.Follow(f); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("second FollowRequest: %v", err)
+	}
+	if len(f.out) != 1 || (<-f.out).GetCaughtUp().GetCommittedRevision() != 3 {
+		t.Fatal("expected CaughtUp at revision 3")
+	}
 }
 
 // TestFollowRejectsStaleTerm checks that a stale stream cannot register a Replica.
@@ -116,9 +162,9 @@ func TestUnregisteredReplica(t *testing.T) {
 	s.setReceiptCollector(collector)
 	f.recv = func() (*proto.ReplicaMessage, error) {
 		f.recv = nil
-		return &proto.ReplicaMessage{
+		return &proto.ReplicaMessage{Payload: &proto.ReplicaMessage_Receipt{Receipt: &proto.Receipt{
 			Revision: 5, Heartbeat: &proto.NodeState{NodeId: "replica"},
-		}, nil
+		}}}, nil
 	}
 	err := s.followRecvLoop(f, session, 7)
 	if status.Code(err) != codes.NotFound || collector.isComplete() {
@@ -129,6 +175,7 @@ func TestUnregisteredReplica(t *testing.T) {
 // TestFollowReceiptTerm checks that Receipts from an earlier term cannot satisfy quorum.
 func TestFollowReceiptTerm(t *testing.T) {
 	s, f, _ := newFollowCatchUpTest(t)
+	f.first = nil
 	session := s.addFollowStream("replica")
 	collector := newReceiptCollector(5, 1)
 	s.setReceiptCollector(collector)
@@ -143,9 +190,9 @@ func TestFollowReceiptTerm(t *testing.T) {
 		case 6:
 			return nil, io.EOF
 		}
-		return &proto.ReplicaMessage{
+		return &proto.ReplicaMessage{Payload: &proto.ReplicaMessage_Receipt{Receipt: &proto.Receipt{
 			Revision: rev, Heartbeat: &proto.NodeState{NodeId: "replica", LatestRevision: rev},
-		}, nil
+		}}}, nil
 	}
 	err := s.followRecvLoop(f, session, 7)
 	entry, _ := s.nodeMap.Get("replica")
@@ -192,7 +239,7 @@ func TestFollowCatchUpEviction(t *testing.T) {
 	}
 }
 
-// TestFollowCatchUpThenLive checks that writes made during catch-up arrive after Initial.
+// TestFollowCatchUpThenLive checks that writes made during catch-up arrive after CaughtUp.
 func TestFollowCatchUpThenLive(t *testing.T) {
 	s, f, cancel := newFollowCatchUpTest(t)
 	ctx := f.Context()
@@ -219,7 +266,7 @@ func TestFollowCatchUpThenLive(t *testing.T) {
 	if rev := recv().GetRecord().GetRevision(); rev != 3 {
 		t.Fatalf("second catch-up revision = %d", rev)
 	}
-	if rev := recv().GetInitial().GetCommittedRevision(); rev != 3 {
+	if rev := recv().GetCaughtUp().GetCommittedRevision(); rev != 3 {
 		t.Fatalf("cutover revision = %d", rev)
 	}
 	if rev := recv().GetRecord().GetRevision(); rev != 4 {

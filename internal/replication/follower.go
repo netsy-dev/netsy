@@ -10,12 +10,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"google.golang.org/grpc/metadata"
 
 	"github.com/netsy-dev/netsy/v2/internal/heartbeat"
 	"github.com/netsy-dev/netsy/v2/internal/localdb"
@@ -49,7 +46,7 @@ type Follower struct {
 	requireInitialSync  bool
 	initialSyncWaiterCh chan error
 
-	readyTerm atomic.Uint64 // Zero until the Replica receives Initial on the current stream.
+	readyTerm atomic.Uint64 // Zero until the Replica receives CaughtUp on the current stream.
 	done      chan struct{}
 
 	metrics           *Metrics
@@ -220,11 +217,12 @@ func (f *Follower) connectAndFollow(ctx context.Context) error {
 			}
 		}
 	}()
-	streamCtx := metadata.AppendToOutgoingContext(ctx,
-		"netsy-resume-after", strconv.FormatInt(f.state.Committed(), 10),
-		"netsy-primary-term", strconv.FormatUint(cs.PrimaryTerm, 10))
-	stream, err := client.Follow(streamCtx)
+	stream, err := client.Follow(ctx)
 	if err != nil {
+		return err
+	}
+	req := &proto.FollowRequest{ResumeAfter: f.state.Committed(), PrimaryTerm: cs.PrimaryTerm}
+	if err := stream.Send(&proto.ReplicaMessage{Payload: &proto.ReplicaMessage_Follow{Follow: req}}); err != nil {
 		return err
 	}
 
@@ -250,14 +248,14 @@ func (f *Follower) processStream(ctx context.Context, stream proto.Primary_Follo
 		}
 
 		switch payload := msg.Payload.(type) {
-		case *proto.PrimaryMessage_Initial:
+		case *proto.PrimaryMessage_CaughtUp:
 			if !catchingUp {
-				return fmt.Errorf("duplicate Initial")
+				return fmt.Errorf("duplicate CaughtUp")
 			}
-			if want := payload.Initial.GetCommittedRevision(); received != want {
+			if want := payload.CaughtUp.GetCommittedRevision(); received != want {
 				return fmt.Errorf("incomplete catch-up: received %d, want %d", received, want)
 			}
-			if err := f.handleCaughtUp(ctx, cs, payload.Initial); err != nil {
+			if err := f.handleCaughtUp(ctx, cs, payload.CaughtUp); err != nil {
 				if errors.Is(err, context.Canceled) {
 					return err
 				}
@@ -297,7 +295,7 @@ func (f *Follower) processStream(ctx context.Context, stream proto.Primary_Follo
 
 		case *proto.PrimaryMessage_Compact:
 			if catchingUp {
-				return fmt.Errorf("received compact before Initial")
+				return fmt.Errorf("received compact before CaughtUp")
 			}
 			if err := f.handleCompact(payload.Compact); err != nil {
 				return err
@@ -320,7 +318,7 @@ func (f *Follower) finishInitialSync(err error) {
 }
 
 // handleCaughtUp saves the Compaction Revision before live replication starts.
-func (f *Follower) handleCaughtUp(ctx context.Context, cs nodestate.ClusterState, caughtUp *proto.Initial) error {
+func (f *Follower) handleCaughtUp(ctx context.Context, cs nodestate.ClusterState, caughtUp *proto.CaughtUp) error {
 	if caughtUp.GetCompactionRevision() > 0 {
 		if err := f.db.PersistCompactionRevision(caughtUp.GetCompactionRevision()); err != nil {
 			return err
@@ -344,10 +342,11 @@ func (f *Follower) handleCaughtUp(ctx context.Context, cs nodestate.ClusterState
 
 // sendReceipt acknowledges a live record after it is durable locally.
 func (f *Follower) sendReceipt(ctx context.Context, stream proto.Primary_FollowClient, cs nodestate.ClusterState, revision int64) error {
-	msg := &proto.ReplicaMessage{
+	receipt := &proto.Receipt{
 		Revision:  revision,
 		Heartbeat: f.heartbeatSender.BuildNodeState(),
 	}
+	msg := &proto.ReplicaMessage{Payload: &proto.ReplicaMessage_Receipt{Receipt: receipt}}
 
 	if ctx.Err() != nil || !f.currentPrimary(cs) {
 		return context.Canceled
@@ -355,7 +354,7 @@ func (f *Follower) sendReceipt(ctx context.Context, stream proto.Primary_FollowC
 	if err := stream.Send(msg); err != nil {
 		f.logger.Warn("failed to send receipt",
 			"attempt", 1,
-			"revision", msg.GetRevision(),
+			"revision", receipt.GetRevision(),
 			"error", err,
 		)
 
@@ -371,7 +370,7 @@ func (f *Follower) sendReceipt(ctx context.Context, stream proto.Primary_FollowC
 			}
 			f.logger.Warn("failed to send receipt",
 				"attempt", 2,
-				"revision", msg.GetRevision(),
+				"revision", receipt.GetRevision(),
 				"error", err,
 			)
 			f.degradeSelf("receipt send failed after retry", err)

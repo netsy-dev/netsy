@@ -21,6 +21,11 @@ service Primary {
   rpc GetClusterState(google.protobuf.Empty) returns (ClusterState);
   rpc GetMemberList(GetMemberListRequest) returns (GetMemberListResponse);
 
+  // The Replica sends one FollowRequest. The Primary sends missed Records
+  // in Revision order, then sends CaughtUp even if none were missed.
+  // The Replica sends a Receipt for each live Record, never during catch-up.
+  // If the stream ends, reconnect with the last confirmed Revision and
+  // the current Primary term.
   rpc Follow(stream ReplicaMessage) returns (stream PrimaryMessage);
 
   rpc SendHeartbeat(NodeState) returns (google.protobuf.Empty);
@@ -62,25 +67,42 @@ message MemberEntry {
   string peer_advertise_address = 4;
 }
 
-// Initial follows any missed Records on a new Follow stream,
-// providing the Replica with the current committed and compaction revisions.
-message Initial {
+// ReplicaMessage opens the stream or acknowledges a live Record.
+message ReplicaMessage {
+  reserved 1, 2; // Former revision and heartbeat fields.
+  oneof payload {
+    FollowRequest follow = 3;
+    Receipt receipt = 4;
+  }
+}
+
+// FollowRequest asks the Active Primary for Records after resume_after.
+// The Primary rejects stale terms and Revisions ahead of its own.
+message FollowRequest {
+  int64 resume_after = 1;  // Last confirmed Revision, or zero if none.
+  uint64 primary_term = 2; // Must match the current, nonzero Primary term.
+}
+
+// Receipt confirms that the Replica has saved a live Record locally.
+message Receipt {
+  int64 revision = 1; // Positive Revision of the live Record.
+  NodeState heartbeat = 2; // Must identify the authenticated Replica.
+}
+
+// CaughtUp marks the start of live replication. The Replica must have
+// confirmed exactly committed_revision. Newer writes may already be queued.
+message CaughtUp {
   int64 committed_revision = 1;
   int64 compaction_revision = 2; // 0 if no Compaction Revision accepted yet
 }
 
-// PrimaryMessage is sent from Primary to Replica on the replication stream.
+// PrimaryMessage carries committed Records during catch-up. After CaughtUp,
+// Records are tentative until the Primary sends the matching commit.
 message PrimaryMessage {
   oneof payload {
-    Initial initial = 1;
+    CaughtUp caught_up = 1;
     Record record = 2;
     int64 commit = 3;  // committed_revision
     int64 compact = 4; // compaction_revision
   }
-}
-
-// ReplicaMessage is sent from Replica to Primary on the replication stream.
-message ReplicaMessage {
-  int64 revision = 1;      // the revision being receipted
-  NodeState heartbeat = 2; // embedded heartbeat
 }

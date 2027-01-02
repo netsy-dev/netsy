@@ -28,7 +28,7 @@ import (
 	"github.com/netsy-dev/netsy/v2/internal/watch"
 )
 
-// interruptedFollower models a role change while Start waits for Initial.
+// interruptedFollower models a role change while Start waits for CaughtUp.
 type interruptedFollower struct {
 	state  *nodestate.State
 	holder string
